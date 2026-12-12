@@ -260,9 +260,15 @@ class AddErrorModal(discord.ui.Modal, title="Add error"):
         self.code = discord.ui.TextInput(label="Error code", placeholder="GT-EXAMPLE-001", max_length=17)
         self.heading = discord.ui.TextInput(label="Title", max_length=100)
         self.description = discord.ui.TextInput(label="Description", style=discord.TextStyle.paragraph, max_length=1704)
-        self.severity = discord.ui.TextInput(label="Severity", placeholder="ERROR or WARNING", default="ERROR", max_length=7)
-        for field in (self.code, self.heading, self.description, self.severity):
+        self.severity = discord.ui.Select(
+            placeholder="Select severity", min_values=1, max_values=1, required=True,
+            options=[
+                discord.SelectOption(label="Error", value="ERROR", emoji="🔴", default=True),
+                discord.SelectOption(label="Warning", value="WARNING", emoji="🟡"),
+            ])
+        for field in (self.code, self.heading, self.description):
             self.add_item(field)
+        self.add_item(discord.ui.Label(text="Severity", component=self.severity))
 
     async def on_submit(self, interaction):
         e = self.editor
@@ -273,7 +279,7 @@ class AddErrorModal(discord.ui.Modal, title="Add error"):
             code = normalize_code(self.code.value)
             if e.store.get(code):
                 raise CatalogueError("That error code already exists")
-            severity = self.severity.value.strip().upper()
+            severity = self.severity.values[0] if len(self.severity.values) == 1 else ""
             if severity not in ("ERROR", "WARNING"):
                 raise CatalogueError("Choose ERROR or WARNING")
             title, description = self.heading.value.strip(), self.description.value.strip()
