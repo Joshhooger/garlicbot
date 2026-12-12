@@ -257,7 +257,7 @@ class AddErrorModal(discord.ui.Modal, title="Add error"):
     def __init__(self, editor):
         super().__init__(timeout=300)
         self.editor = editor
-        self.code = discord.ui.TextInput(label="Error code", placeholder="GT-EXAMPLE-001", max_length=17)
+        self.code = discord.ui.TextInput(label="GT- (error code suffix)", placeholder="EXAMPLE-001", min_length=6, max_length=14)
         self.heading = discord.ui.TextInput(label="Title", max_length=100)
         self.description = discord.ui.TextInput(label="Description", style=discord.TextStyle.paragraph, max_length=1704)
         self.severity = discord.ui.Select(
@@ -276,7 +276,7 @@ class AddErrorModal(discord.ui.Modal, title="Add error"):
             await respond(interaction, "You are not authorized to manage iOS diagnostics.")
             return
         try:
-            code = normalize_code(self.code.value)
+            code = normalize_code("GT-" + self.code.value.strip())
             if e.store.get(code):
                 raise CatalogueError("That error code already exists")
             severity = self.severity.values[0] if len(self.severity.values) == 1 else ""
