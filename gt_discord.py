@@ -58,31 +58,172 @@ def register_gt_diagnostics(bot: discord.Client) -> DiagnosticStore:
     if not owner_ids():
         return store
 
-    @bot.tree.command(description="Edit displayed GarlicTransfer iOS diagnostic guidance")
+    @bot.tree.command(description="Manage GarlicTransfer iOS error messages")
     @app_commands.dm_only()
-    @app_commands.describe(code="Existing GT code", field="Text field", value="New displayed text")
-    @app_commands.choices(field=[
-        app_commands.Choice(name="Title", value="title"),
-        app_commands.Choice(name="Description", value="meaning"),
-        app_commands.Choice(name="Troubleshooting", value="troubleshooting"),
-        app_commands.Choice(name="Recovery", value="recovery"),
-    ])
-    async def gt_error_edit(interaction: discord.Interaction, code: str,
-                            field: app_commands.Choice[str], value: str):
-        await run_edit(interaction, "edit", lambda: store.edit(code, field.value, value),
-                       code, field.value)
-
-    @bot.tree.command(description="Restore the original GarlicTransfer iOS diagnostic guidance")
-    @app_commands.dm_only()
-    async def gt_error_reset(interaction: discord.Interaction, code: str):
-        await run_edit(interaction, "reset", lambda: store.reset(code), code)
-
-    @bot.tree.command(description="Reload the validated GarlicTransfer iOS diagnostic files")
-    @app_commands.dm_only()
-    async def gt_error_reload(interaction: discord.Interaction):
-        await run_edit(interaction, "reload", store.reload)
+    async def gt_errors(interaction: discord.Interaction):
+        if not authorized(interaction):
+            await respond(interaction, "You are not authorized to manage iOS diagnostics.")
+            return
+        await interaction.response.send_message(
+            view=ErrorEditor(store, interaction.user.id, store.list_codes()[0]),
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     return store
+
+
+def authorized(interaction, actor=None):
+    return (interaction.guild is None and interaction.user.id in owner_ids()
+            and (actor is None or interaction.user.id == actor))
+
+
+def response_text(entry):
+    return entry.get("description") or "\n\n".join(
+        entry[key] for key in ("meaning", "recovery", "troubleshooting") if entry.get(key))
+
+
+def response_view(entry):
+    view = discord.ui.LayoutView(timeout=None)
+    colors = {"INFO": 0x5865F2, "WARNING": 0xFEE75C, "ERROR": 0xED4245, "CRITICAL": 0xED4245}
+    view.add_item(discord.ui.Container(
+        discord.ui.TextDisplay(f"**{entry['code']} - {safe_text(entry['title'])}**"),
+        discord.ui.TextDisplay(safe_text(response_text(entry))),
+        accent_colour=colors[entry["severity"]]))
+    return view
+
+
+class ErrorEditor(discord.ui.LayoutView):
+    def __init__(self, store, actor, code, draft=None, original=None):
+        super().__init__(timeout=600)
+        self.store, self.actor, self.code = store, actor, code
+        self.draft, self.original = draft, original
+        entry = draft or store.get(code)
+        picker = discord.ui.Select(placeholder="Select an error", options=[
+            discord.SelectOption(label=c, description=store.get(c)["title"][:100],
+                                 value=c, default=c == code)
+            for c in store.list_codes()])
+        picker.callback = self.select_code
+        controls = []
+        for label, style, callback in (
+            ("Edit", discord.ButtonStyle.primary, self.edit),
+            ("Test response", discord.ButtonStyle.secondary, self.test),
+            ("Reset", discord.ButtonStyle.danger, self.confirm_reset),
+            *([("Save changes", discord.ButtonStyle.success, self.save),
+               ("Discard", discord.ButtonStyle.secondary, self.discard)] if draft else []),
+        ):
+            button = discord.ui.Button(label=label, style=style)
+            button.callback = callback
+            controls.append(button)
+        self.add_item(discord.ui.Container(
+            discord.ui.TextDisplay("**Error editor**" + (" - Unsaved preview" if draft else "")),
+            discord.ui.ActionRow(picker),
+            discord.ui.TextDisplay(f"**{code} - {safe_text(entry['title'])}**"),
+            discord.ui.TextDisplay(safe_text(response_text(entry))),
+            discord.ui.ActionRow(*controls)))
+
+    async def interaction_check(self, interaction):
+        if authorized(interaction, self.actor):
+            return True
+        await respond(interaction, "You are not authorized to manage iOS diagnostics.")
+        return False
+
+    async def select_code(self, interaction):
+        if self.draft:
+            await respond(interaction, "Save or discard your draft before selecting another error.")
+            return
+        code = interaction.data["values"][0]
+        if code not in self.store.list_codes():
+            await respond(interaction, "Unknown error code.")
+            return
+        await interaction.response.edit_message(view=ErrorEditor(self.store, self.actor, code))
+
+    async def edit(self, interaction):
+        await interaction.response.send_modal(ErrorModal(self))
+
+    async def test(self, interaction):
+        await interaction.response.send_message(
+            view=response_view(self.draft or self.store.get(self.code)), ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none())
+
+    async def discard(self, interaction):
+        await interaction.response.edit_message(view=ErrorEditor(self.store, self.actor, self.code))
+
+    async def save(self, interaction):
+        if not self.draft or self.store.get(self.code) != self.original:
+            await respond(interaction, "This error changed since you opened it. Discard and reopen the editor.")
+            return
+        try:
+            self.store.edit_response(self.code, self.draft["title"], response_text(self.draft))
+        except (OSError, ValueError):
+            await respond(interaction, "Could not save changes. Your previous response is still active.")
+            return
+        audit.info("iOS diagnostics actor=%d action=edit result=success code=%s", self.actor, self.code)
+        await interaction.response.edit_message(view=ErrorEditor(self.store, self.actor, self.code))
+        await interaction.followup.send("Changes saved.", ephemeral=True)
+
+    async def confirm_reset(self, interaction):
+        if self.draft:
+            await respond(interaction, "Discard your draft before resetting.")
+            return
+        await interaction.response.send_message("Restore the default wording?",
+            view=ResetConfirmation(self), ephemeral=True)
+
+
+class ResetConfirmation(discord.ui.View):
+    def __init__(self, editor):
+        super().__init__(timeout=120)
+        self.editor = editor
+        self.original = editor.store.get(editor.code)
+
+    async def interaction_check(self, interaction):
+        if authorized(interaction, self.editor.actor):
+            return True
+        await respond(interaction, "You are not authorized to manage iOS diagnostics.")
+        return False
+
+    @discord.ui.button(label="Reset error", style=discord.ButtonStyle.danger)
+    async def reset_error(self, interaction, button):
+        e = self.editor
+        if e.store.get(e.code) != self.original:
+            await respond(interaction, "This error changed. Open the editor again.")
+            return
+        try:
+            e.store.reset(e.code)
+        except (OSError, ValueError):
+            await respond(interaction, "Could not reset. Your previous response is still active.")
+            return
+        audit.info("iOS diagnostics actor=%d action=reset result=success code=%s", e.actor, e.code)
+        await interaction.response.edit_message(content="Default wording restored. Reopen /gt_errors to refresh.", view=None)
+        self.stop()
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction, button):
+        await interaction.response.edit_message(content="Reset cancelled.", view=None)
+        self.stop()
+
+
+class ErrorModal(discord.ui.Modal, title="Edit error"):
+    def __init__(self, editor):
+        super().__init__(timeout=300)
+        self.editor = editor
+        self.original = editor.original if editor.draft else editor.store.get(editor.code)
+        entry = editor.draft or self.original
+        self.heading = discord.ui.TextInput(label="Title", default=entry["title"], max_length=100)
+        self.description = discord.ui.TextInput(label="Description", default=response_text(entry),
+            style=discord.TextStyle.paragraph, max_length=1704)
+        self.add_item(self.heading)
+        self.add_item(self.description)
+
+    async def on_submit(self, interaction):
+        e = self.editor
+        if not authorized(interaction, e.actor):
+            await respond(interaction, "You are not authorized to manage iOS diagnostics.")
+            return
+        title, description = self.heading.value.strip(), self.description.value.strip()
+        if not title or not description:
+            await respond(interaction, "Title and description cannot be empty.")
+            return
+        draft = {**self.original, "title": title, "description": description}
+        await interaction.response.edit_message(view=ErrorEditor(e.store, e.actor, e.code, draft, self.original))
 
 
 def safe_text(value: str) -> str:
@@ -91,7 +232,10 @@ def safe_text(value: str) -> str:
 
 async def handle_gt_mention(message: discord.Message, bot_user: discord.ClientUser,
                             store: DiagnosticStore) -> bool:
-    if bot_user not in message.mentions:
+    if message.guild is None:
+        if not GT_ERROR_RE.fullmatch(message.content.strip()):
+            return False
+    elif bot_user not in message.mentions:
         return False
 
     match = GT_ERROR_RE.search(message.content)
@@ -117,15 +261,5 @@ async def handle_gt_mention(message: discord.Message, bot_user: discord.ClientUs
         )
         return True
 
-    description = (
-        f"{safe_text(entry['meaning'])}\n\n"
-        f"**How to fix it**\n{safe_text(entry['recovery'])}"
-    )
-    if "troubleshooting" in entry:
-        description += f"\n\n{safe_text(entry['troubleshooting'])}"
-    colors = {"INFO": 0x5865F2, "WARNING": 0xFEE75C, "ERROR": 0xED4245, "CRITICAL": 0xED4245}
-    embed = discord.Embed(title=f"{code} | {safe_text(entry['title'])}",
-                          description=description, color=colors[entry["severity"]])
-    embed.set_footer(text="GarlicTransfer iOS")
-    await message.reply(embed=embed, **options)
+    await message.reply(view=response_view(entry), **options)
     return True

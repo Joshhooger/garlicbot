@@ -24,7 +24,7 @@ The optional `garlicbot-source-context.md` file is intentionally ignored. Do not
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install aiohttp 'discord.py>=2.4,<3'
+.venv/bin/pip install aiohttp 'discord.py>=2.6,<3'
 .venv/bin/python garlic_discord_mod.py
 ```
 
@@ -38,13 +38,13 @@ Discord uses separately written, plain-language guidance in `gt_display_guidance
 
 Set `GT_DIAGNOSTICS_OWNER_IDS` in the bot service environment to a
 comma-separated list of authorized Discord user IDs to register the editor.
-The commands appear in direct messages with the bot. Other users may see
-them in their own bot DMs. Every invocation checks the configured IDs and
-replies ephemerally.
-
-- `/gt_error_edit` updates the title, description, troubleshooting or recovery text.
-- `/gt_error_reset` restores one code's bundled text.
-- `/gt_error_reload` validates the local catalogue and overrides before activating them.
+Open /gt_errors in a direct message with the bot. Select a code, edit the
+title and description, preview the unsaved draft with Test response, then
+save or discard it. Reset requires confirmation. Every interaction checks
+the configured IDs. Type an exact GT code in a bot DM to test the currently
+saved response. Public and DM lookups use the same Components V2 renderer.
+Existing field overrides are retained and combined until a new description
+is explicitly saved. Reset restores the bundled wording.
 
 Set `GT_DIAGNOSTICS_OVERRIDES` to a writable file on a persistent volume outside
 the checkout, or persist the default `~/.config/garlicbot/gt-error-overrides.json`.

@@ -12,7 +12,7 @@ from discord.ext import commands
 
 import garlic_discord_mod as garlicbot
 from gt_diagnostics import DiagnosticStore
-from gt_discord import register_gt_diagnostics
+from gt_discord import register_gt_diagnostics, response_text, ErrorEditor, ErrorModal, response_view
 
 
 class DiscordTests(unittest.IsolatedAsyncioTestCase):
@@ -74,23 +74,20 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(code=code):
                 message = self.message(f"<@222> What does {code.lower()} mean?")
                 await garlicbot.on_message(message)
-                embed = message.reply.await_args.kwargs["embed"]
+                view = message.reply.await_args.kwargs["view"]
                 entry = self.store.get(code)
-                self.assertEqual(embed.title, f"{code} | {discord.utils.escape_markdown(entry['title'])}")
-                self.assertEqual(embed.footer.text, "GarlicTransfer iOS")
-                self.assertEqual(embed.color.value, 0xED4245 if entry["severity"] == "ERROR" else 0xFEE75C)
-                for field in ("meaning", "recovery"):
-                    self.assertIn(discord.utils.escape_markdown(entry[field]), embed.description)
-                self.assertIn("**How to fix it**", embed.description)
-                for label in ("**Severity:**", "**Meaning:**", "**Recovery:**"):
-                    self.assertNotIn(label, embed.description)
+                container = view.children[0]
+                self.assertEqual(container.children[0].content, f"**{code} - {discord.utils.escape_markdown(entry['title'])}**")
+                self.assertEqual(container.accent_colour.value, 0xED4245 if entry["severity"] == "ERROR" else 0xFEE75C)
+                self.assertEqual(container.children[1].content, discord.utils.escape_markdown(response_text(entry)))
+                self.assertEqual(len(container.children), 2)
         garlicbot.chat_reply.assert_not_awaited()
 
     async def test_mention_only_reply_resolves_error(self):
         reference = SimpleNamespace(resolved=SimpleNamespace(content="GT-JB-003"))
         message = self.message("<@222>", reference)
         await garlicbot.on_message(message)
-        self.assertIn("GT-JB-003", message.reply.await_args.kwargs["embed"].title)
+        self.assertIn("GT-JB-003", message.reply.await_args.kwargs["view"].children[0].children[0].content)
         garlicbot._ticket_flow_message.assert_not_awaited()
 
     async def test_unresolved_reply_fetches_original(self):
@@ -99,7 +96,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         message.channel.fetch_message.return_value = SimpleNamespace(content="GT-JB-003")
         await garlicbot.on_message(message)
         message.channel.fetch_message.assert_awaited_once_with(11)
-        self.assertIn("GT-JB-003", message.reply.await_args.kwargs["embed"].title)
+        self.assertIn("GT-JB-003", message.reply.await_args.kwargs["view"].children[0].children[0].content)
 
     async def test_unknown_code_does_not_use_ai(self):
         message = self.message("<@222> GT-JB-002")
@@ -124,46 +121,47 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
         self.assertIn("Sample PlayStation error", message.reply.await_args.args[0])
 
-    async def test_authorized_edit_reload_reset_and_audit(self):
-        edit = self.command("gt_error_edit")
-        reset = self.command("gt_error_reset")
-        reload = self.command("gt_error_reload")
-        original = self.store.get("GT-AUTH-001")
-        with self.assertLogs("garlicbot.gt_diagnostics", level="INFO") as logs:
-            for key in ("title", "meaning", "recovery", "troubleshooting"):
-                interaction = self.interaction()
-                choice = app_commands.Choice(name=key, value=key)
-                await edit(interaction, "gt-auth-001", choice, "Private test text")
-                self.assertTrue(interaction.response.send_message.await_args.kwargs["ephemeral"])
-                self.assertEqual(self.store.get("GT-AUTH-001")[key], "Private test text")
-            self.assertEqual(DiagnosticStore(overrides_path=self.overrides).get("GT-AUTH-001"),
-                             self.store.get("GT-AUTH-001"))
-            self.overrides.write_text("bad JSON")
-            interaction = self.interaction()
-            await reload(interaction)
-            self.assertIn("Could not read", interaction.response.send_message.await_args.args[0])
-            self.assertEqual(self.store.get("GT-AUTH-001")["title"], "Private test text")
-            await reset(self.interaction(), "GT-AUTH-001")
-            await reload(self.interaction())
-        self.assertEqual(self.store.get("GT-AUTH-001"), original)
-        self.assertNotIn("Private test text", "\n".join(logs.output))
-        self.assertIn("action=reset result=success code=GT-AUTH-001", "\n".join(logs.output))
+    async def test_dm_lookup_matches_public(self):
+        dm = self.message("GT-AUTH-001", mention=False)
+        dm.guild = None
+        await garlicbot.on_message(dm)
+        public = self.message("<@222> GT-AUTH-001")
+        await garlicbot.on_message(public)
+        self.assertEqual(dm.reply.await_args.kwargs["view"].to_components(),
+                         public.reply.await_args.kwargs["view"].to_components())
 
-    async def test_every_command_rechecks_ids_without_admin_bypass(self):
-        field = app_commands.Choice(name="Title", value="title")
-        with patch.dict(os.environ, {"GT_DIAGNOSTICS_OWNER_IDS": "67890,garbage,²"}):
-            for admin in (True, False):
-                for name, args in (
-                    ("gt_error_edit", ("GT-AUTH-001", field, "Changed")),
-                    ("gt_error_reset", ("GT-AUTH-001",)),
-                    ("gt_error_reload", ()),
-                ):
-                    with self.subTest(name=name, admin=admin):
-                        interaction = self.interaction(administrator=admin)
-                        await self.command(name)(interaction, *args)
-                        response = interaction.response.send_message.await_args
-                        self.assertIn("not authorized", response.args[0])
-                        self.assertTrue(response.kwargs["ephemeral"])
+    async def test_editor_authorization_and_atomic_save(self):
+        interaction = self.interaction()
+        interaction.guild = None
+        interaction.response.edit_message = AsyncMock()
+        interaction.followup = SimpleNamespace(send=AsyncMock())
+        await self.command("gt_errors")(interaction)
+        editor = interaction.response.send_message.await_args.kwargs["view"]
+        self.assertIsInstance(editor, ErrorEditor)
+        self.assertTrue(await editor.interaction_check(interaction))
+        original = self.store.get(editor.code)
+        self.store.edit(editor.code, "recovery", "Legacy recovery")
+        self.assertIn("Legacy recovery", response_text(self.store.get(editor.code)))
+        current = self.store.get(editor.code)
+        draft = {**current, "title": "Edited", "description": "New response"}
+        preview = ErrorEditor(self.store, 12345, editor.code, draft, current)
+        await preview.test(interaction)
+        self.assertEqual(self.store.get(editor.code), current)
+        await preview.save(interaction)
+        self.assertEqual(response_text(self.store.get(editor.code)), "New response")
+        self.assertEqual(DiagnosticStore(overrides_path=self.overrides).get(editor.code),
+                         self.store.get(editor.code))
+        self.store.reset(editor.code)
+        self.assertEqual(self.store.get(editor.code), original)
+
+    async def test_editor_denies_unauthorized_and_guild_interactions(self):
+        editor = ErrorEditor(self.store, 12345, "GT-AUTH-001")
+        for actor, guild in ((999, None), (12345, object())):
+            interaction = self.interaction(user_id=actor, administrator=True)
+            interaction.guild = guild
+            self.assertFalse(await editor.interaction_check(interaction))
+            await self.command("gt_errors")(interaction)
+            self.assertIn("not authorized", interaction.response.send_message.await_args.args[0])
         self.assertFalse(self.overrides.exists())
 
     async def test_mention_suppression_in_edited_display(self):
@@ -173,14 +171,14 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         options = message.reply.await_args.kwargs
         self.assertFalse(options["mention_author"])
         self.assertEqual(options["allowed_mentions"].to_dict(), {"parse": []})
-        self.assertNotIn("@everyone", options["embed"].description)
-        self.assertNotIn("<@123456789012345678>", options["embed"].description)
-        self.assertNotIn("<@&321098765432109876>", options["embed"].description)
+        self.assertNotIn("@everyone", options["view"].children[0].children[1].content)
+        self.assertNotIn("<@123456789012345678>", options["view"].children[0].children[1].content)
+        self.assertNotIn("<@&321098765432109876>", options["view"].children[0].children[1].content)
 
-    async def test_only_three_dm_commands_and_disabled_by_default(self):
+    async def test_only_one_dm_command_and_disabled_by_default(self):
         registered = self.bot.tree.get_commands()
         self.assertEqual({command.name for command in registered}, {
-            "gt_error_edit", "gt_error_reset", "gt_error_reload",
+            "gt_errors",
         })
         for command in registered:
             self.assertEqual(command.allowed_contexts.to_array(), [1])

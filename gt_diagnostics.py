@@ -13,6 +13,7 @@ CATALOGUE_FILE = BASE / "gt_error_codes.json"
 DEFAULT_OVERRIDES = Path.home() / ".config" / "garlicbot" / "gt-error-overrides.json"
 CODE_PATTERN = re.compile(r"GT-[A-Z]{2,10}-[0-9]{3}\Z", re.IGNORECASE)
 TEXT_LIMITS = {"title": 100, "meaning": 500, "recovery": 700, "troubleshooting": 500}
+TEXT_LIMITS["description"] = 1704
 EDITABLE_FIELDS = frozenset(TEXT_LIMITS)
 log = logging.getLogger(__name__)
 MAX_OVERRIDE_BYTES = 32_768
@@ -49,7 +50,7 @@ def validate_catalogue(payload: object) -> dict[str, dict[str, str]]:
             raise CatalogueError("Invalid diagnostic severity")
         clean = {"code": code, "severity": severity}
         for field in EDITABLE_FIELDS:
-            if field == "troubleshooting" and field not in item:
+            if field in {"troubleshooting", "description"} and field not in item:
                 continue
             value = item.get(field)
             if (not isinstance(value, str) or not value.strip()
@@ -145,6 +146,14 @@ class DiagnosticStore:
             raise CatalogueError("Text is empty or exceeds the field limit")
         updated = {key: dict(fields) for key, fields in self._edits.items()}
         updated.setdefault(code, {})[field] = text.strip()
+        self._save(updated)
+
+    def edit_response(self, raw_code: str, title: str, description: str) -> None:
+        code = normalize_code(raw_code)
+        if code not in self._base:
+            raise CatalogueError("Unknown code")
+        updated = {key: dict(fields) for key, fields in self._edits.items()}
+        updated.setdefault(code, {}).update(title=title, description=description)
         self._save(updated)
 
     def reset(self, raw_code: str) -> None:

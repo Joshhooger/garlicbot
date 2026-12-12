@@ -1011,6 +1011,7 @@ async def on_message(message):
     if message.author.bot:
         return
     if not message.guild:
+        await handle_gt_mention(message, bot.user, gt_diagnostics)
         return
     if getattr(message.channel, 'parent_id', None) == MODDED_OUTFITS_CHANNEL_ID and message.id == message.channel.id:
         has_image = any(
