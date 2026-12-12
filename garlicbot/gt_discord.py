@@ -7,7 +7,8 @@ import re
 import discord
 from discord import app_commands
 
-from gt_diagnostics import CatalogueError, DiagnosticStore, normalize_code
+from .gt_diagnostics import CatalogueError, DiagnosticStore, normalize_code
+from .ui import NO_PINGS, SEP, SEVERITY_COLORS, Colors, card, escape
 
 GT_ERROR_RE = re.compile(r"\bGT-[A-Z]{2,10}-[0-9]{3}\b", re.IGNORECASE | re.ASCII)
 audit = logging.getLogger("garlicbot.gt_diagnostics")
@@ -18,9 +19,9 @@ def owner_ids() -> set[int]:
     return {int(value) for raw in values if re.fullmatch(r"[1-9][0-9]{0,19}", value := raw.strip())}
 
 
-async def respond(interaction: discord.Interaction, text: str) -> None:
+async def respond(interaction: discord.Interaction, text: str, color: int = Colors.MUTED) -> None:
     await interaction.response.send_message(
-        text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
+        view=card("iOS diagnostics", text, color=color), ephemeral=True, allowed_mentions=NO_PINGS
     )
 
 
@@ -29,7 +30,7 @@ async def run_edit(interaction: discord.Interaction, action: str, operation,
     actor = interaction.user.id
     if actor not in owner_ids():
         audit.info("iOS diagnostics actor=%d action=%s result=denied", actor, action)
-        await respond(interaction, "You are not authorized to manage iOS diagnostics.")
+        await respond(interaction, "You are not authorized to manage iOS diagnostics.", Colors.ERROR)
         return
 
     try:
@@ -37,11 +38,12 @@ async def run_edit(interaction: discord.Interaction, action: str, operation,
         operation()
     except CatalogueError as exc:
         audit.info("iOS diagnostics actor=%d action=%s result=rejected", actor, action)
-        await respond(interaction, f"Change rejected: {exc}. Current guidance is still active.")
+        await respond(interaction, f"Change rejected: {exc}. Current guidance is still active.", Colors.WARN)
         return
     except (OSError, ValueError):
         audit.warning("iOS diagnostics actor=%d action=%s result=invalid_file", actor, action)
-        await respond(interaction, "Could not read or save diagnostic data. Current guidance is still active.")
+        await respond(interaction, "Could not read or save diagnostic data. Current guidance is still active.",
+                      Colors.ERROR)
         return
 
     audit.info("iOS diagnostics actor=%d action=%s result=success code=%s field=%s",
@@ -50,7 +52,7 @@ async def run_edit(interaction: discord.Interaction, action: str, operation,
         "edit": "Diagnostic guidance updated.",
         "reset": "Diagnostic guidance reset.",
         "reload": "Diagnostic catalogue reloaded.",
-    }[action])
+    }[action], Colors.OK)
 
 
 def register_gt_diagnostics(bot: discord.Client) -> DiagnosticStore:
@@ -86,7 +88,31 @@ def register_gt_diagnostics(bot: discord.Client) -> DiagnosticStore:
 
 
 def safe_text(value: str) -> str:
-    return discord.utils.escape_mentions(discord.utils.escape_markdown(value))
+    return escape(value)
+
+
+def diagnostic_card(code: str, entry: dict | None):
+    if entry is None:
+        return card(
+            f"{code} · Unknown code",
+            "This is not a GarlicTransfer iOS diagnostic code. Check the code in the app's diagnostic report.",
+            color=Colors.MUTED,
+            footer="GarlicTransfer iOS diagnostics",
+        )
+    blocks = [
+        f"**Severity:** {entry['severity']}",
+        f"**Meaning**\n{safe_text(entry['meaning'])}",
+        SEP,
+        f"**Recovery**\n{safe_text(entry['recovery'])}",
+    ]
+    if "troubleshooting" in entry:
+        blocks.append(f"**Troubleshooting**\n{safe_text(entry['troubleshooting'])}")
+    return card(
+        f"{code} · {safe_text(entry['title'])}",
+        *blocks,
+        color=SEVERITY_COLORS.get(entry["severity"], Colors.INFO),
+        footer="GarlicTransfer iOS diagnostics",
+    )
 
 
 async def handle_gt_mention(message: discord.Message, bot_user: discord.ClientUser,
@@ -108,23 +134,6 @@ async def handle_gt_mention(message: discord.Message, bot_user: discord.ClientUs
         return False
 
     code = match.group().upper()
-    entry = store.get(code)
-    options = {"mention_author": False, "allowed_mentions": discord.AllowedMentions.none()}
-    if entry is None:
-        await message.reply(
-            f"Unknown GarlicTransfer iOS diagnostic code **{code}**. "
-            "Check the code in the app’s diagnostic report.", **options
-        )
-        return True
-
-    description = (
-        f"**{code}** — {safe_text(entry['title'])}\n"
-        f"**Severity:** {entry['severity']}\n"
-        f"**Meaning:** {safe_text(entry['meaning'])}\n"
-        f"**Recovery:** {safe_text(entry['recovery'])}"
-    )
-    if "troubleshooting" in entry:
-        description += f"\n**Troubleshooting:** {safe_text(entry['troubleshooting'])}"
-    await message.reply(embed=discord.Embed(title="GarlicTransfer iOS diagnostics",
-                                           description=description), **options)
+    await message.reply(view=diagnostic_card(code, store.get(code)),
+                        mention_author=False, allowed_mentions=NO_PINGS)
     return True

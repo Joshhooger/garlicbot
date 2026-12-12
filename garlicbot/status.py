@@ -1,0 +1,115 @@
+"""GarlicSaves status card from the public statistics (GET /api/v1/stats)."""
+from __future__ import annotations
+
+import asyncio
+import time
+from dataclasses import dataclass, field
+
+import aiohttp
+
+from . import config
+from .ui import SEP, Colors, Link, card, fields
+
+FETCH_TIMEOUT = 15
+
+
+@dataclass
+class StatusResult:
+    ok: bool
+    elapsed: float
+    http_status: int | None = None
+    stats: dict = field(default_factory=dict)
+
+
+async def fetch_status() -> StatusResult:
+    started = time.monotonic()
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(config.STATUS_URL, timeout=aiohttp.ClientTimeout(total=FETCH_TIMEOUT)) as response:
+                elapsed = time.monotonic() - started
+                if response.status != 200:
+                    return StatusResult(False, elapsed, response.status)
+                try:
+                    stats = await response.json(content_type=None)
+                except ValueError:
+                    return StatusResult(False, elapsed, response.status)
+                if not isinstance(stats, dict):
+                    return StatusResult(False, elapsed, response.status)
+                return StatusResult(True, elapsed, 200, stats)
+    except (asyncio.TimeoutError, aiohttp.ClientError):
+        return StatusResult(False, time.monotonic() - started)
+
+
+def _count(value) -> int:
+    return value if isinstance(value, int) and value >= 0 else 0
+
+
+def assessment(stats: dict, ppr_delay: bool = False) -> str:
+    rates = stats.get("stats") if isinstance(stats.get("stats"), dict) else {}
+    free_queue = _count(stats.get("free_queued", stats.get("queued", 0)))
+    workers = _count(stats.get("workers_online"))
+    users_online = _count(stats.get("online_now"))
+    ppr_rate = rates.get("ppr_submissions_per_min", 0)
+    if ppr_delay:
+        return (
+            "Delayed PPR is usually queue congestion, not a broken save or transfer. "
+            f"There are {workers} workers serving {users_online} users online, with PPR requests arriving at {ppr_rate}/min. "
+            "The workers cannot keep up, so free PPR jobs wait for available capacity. "
+            "Do not keep resubmitting; it adds more load and does not move you ahead. Priority is typically faster."
+        )
+    if stats.get("free_queue_closed") is True:
+        return "GarlicSaves closed the free queue for now because it is full. Priority is typically faster."
+    if free_queue >= 100:
+        return "The free queue is very high, so free jobs may be delayed. Priority is typically faster."
+    if workers == 0:
+        return "No volunteer workers are online right now. Priority is typically faster."
+    return "Free jobs are processing. Priority is typically faster."
+
+
+def status_card(result: StatusResult, ppr_delay: bool = False):
+    links = [Link("Live stats", config.STATUS_URL, "📊"), Link("Get Priority", config.PRIORITY_URL, "⚡")]
+    if not result.ok and result.http_status is None:
+        return card(
+            "GarlicSaves is unreachable",
+            f"I couldn't reach the GarlicSaves stats in **{result.elapsed:.2f}s**. The site may be down or unreachable.",
+            color=Colors.ERROR,
+            links=links[:1],
+        )
+    if not result.ok:
+        return card(
+            "GarlicSaves may be having issues",
+            f"The stats returned **HTTP {result.http_status}** in **{result.elapsed:.2f}s**.",
+            color=Colors.WARN,
+            links=links[:1],
+        )
+
+    stats = result.stats
+    rates = stats.get("stats") if isinstance(stats.get("stats"), dict) else {}
+    free_queue = _count(stats.get("free_queued", stats.get("queued", 0)))
+    workers = _count(stats.get("workers_online"))
+    busy = stats.get("free_queue_closed") is True or free_queue >= 100 or workers == 0
+    free_label = f"{free_queue}/{config.FREE_QUEUE_LIMIT}"
+    if stats.get("free_queue_closed") is True:
+        free_label += " (closed)"
+
+    return card(
+        "GarlicSaves is online",
+        fields([
+            ("Free queue", free_label),
+            ("Priority queue", _count(stats.get("priority_queued"))),
+        ], per_line=2),
+        fields([
+            ("Workers online", workers),
+            ("Users online", _count(stats.get("online_now"))),
+        ], per_line=2),
+        fields([
+            ("Saves/min", rates.get("save_submissions_per_min", 0)),
+            ("PPR/min", rates.get("ppr_submissions_per_min", 0)),
+            ("Completed/min", rates.get("spm", 0)),
+        ], per_line=3),
+        SEP,
+        assessment(stats, ppr_delay),
+        color=Colors.WARN if (busy or ppr_delay) else Colors.OK,
+        footer=f"Stats answered HTTP 200 in {result.elapsed:.2f}s",
+        links=links,
+    )
