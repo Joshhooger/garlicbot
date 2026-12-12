@@ -164,6 +164,30 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("not authorized", interaction.response.send_message.await_args.args[0])
         self.assertFalse(self.overrides.exists())
 
+    async def test_custom_draft_and_public_lookup(self):
+        interaction = self.interaction()
+        interaction.guild = None
+        interaction.response.edit_message = AsyncMock()
+        interaction.followup = SimpleNamespace(send=AsyncMock())
+        code = "GT-TEST-001"
+        draft = {"code": code, "title": "Example", "description": "Guidance", "severity": "WARNING"}
+        editor = ErrorEditor(self.store, 12345, code, draft)
+        await editor.test(interaction)
+        self.assertIsNone(self.store.get(code))
+        await editor.save(interaction)
+        message = self.message(f"<@222> {code}")
+        await garlicbot.on_message(message)
+        self.assertIn(code, message.reply.await_args.kwargs["view"].children[0].children[0].content)
+        self.store.delete(code)
+        self.assertIsNone(self.store.get(code))
+
+    async def test_editor_paginates_custom_codes(self):
+        for i in range(20):
+            self.store.add(f"GT-TEST-{i:03}", "Example", "Guidance", "ERROR")
+        editor = ErrorEditor(self.store, 12345, "GT-TEST-019")
+        self.assertEqual(editor.page, 1)
+        self.assertLessEqual(len(editor.children[0].children[1].children[0].options), 25)
+
     async def test_mention_suppression_in_edited_display(self):
         self.store.edit("GT-AUTH-001", "troubleshooting", "@everyone <@123456789012345678> <@&321098765432109876>")
         message = self.message("<@222> GT-AUTH-001")

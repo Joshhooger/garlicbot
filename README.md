@@ -44,7 +44,7 @@ save or discard it. Reset requires confirmation. Every interaction checks
 the configured IDs. Type an exact GT code in a bot DM to test the currently
 saved response. Public and DM lookups use the same Components V2 renderer.
 Existing field overrides are retained and combined until a new description
-is explicitly saved. Reset restores the bundled wording.
+is explicitly saved. Reset restores the original wording. Add error creates a custom GT code with a title, description and ERROR or WARNING severity. Preview before saving. Delete error is available only for custom codes and requires confirmation. Custom codes and edits persist in the same override file; bundled codes cannot be deleted. The picker paginates beyond 25 codes. Custom codes are bot lookups only until the iOS app is updated to emit them.
 
 Set `GT_DIAGNOSTICS_OVERRIDES` to a writable file on a persistent volume outside
 the checkout, or persist the default `~/.config/garlicbot/gt-error-overrides.json`.

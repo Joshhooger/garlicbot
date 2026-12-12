@@ -92,33 +92,55 @@ def response_view(entry):
 
 
 class ErrorEditor(discord.ui.LayoutView):
-    def __init__(self, store, actor, code, draft=None, original=None):
+    def __init__(self, store, actor, code, draft=None, original=None, page=None):
         super().__init__(timeout=600)
         self.store, self.actor, self.code = store, actor, code
         self.draft, self.original = draft, original
         entry = draft or store.get(code)
+        codes = store.list_codes()
+        self.page = (codes.index(code) // 25 if code in codes else 0) if page is None else page
+        self.page = max(0, min(self.page, (len(codes) - 1) // 25))
         picker = discord.ui.Select(placeholder="Select an error", options=[
             discord.SelectOption(label=c, description=store.get(c)["title"][:100],
                                  value=c, default=c == code)
-            for c in store.list_codes()])
+            for c in codes[self.page * 25:(self.page + 1) * 25]])
         picker.callback = self.select_code
         controls = []
+        adding = draft is not None and original is None
+        custom = not adding and store.is_custom(code)
         for label, style, callback in (
             ("Edit", discord.ButtonStyle.primary, self.edit),
             ("Test response", discord.ButtonStyle.secondary, self.test),
-            ("Reset", discord.ButtonStyle.danger, self.confirm_reset),
+            *([] if adding else [("Reset", discord.ButtonStyle.danger, self.confirm_reset)]),
             *([("Save changes", discord.ButtonStyle.success, self.save),
                ("Discard", discord.ButtonStyle.secondary, self.discard)] if draft else []),
         ):
             button = discord.ui.Button(label=label, style=style)
             button.callback = callback
             controls.append(button)
+        management = []
+        if not draft:
+            for label, style, callback in (
+                ("Add error", discord.ButtonStyle.success, self.add_error),
+                *([("Delete error", discord.ButtonStyle.danger, self.confirm_delete)] if custom else []),
+            ):
+                button = discord.ui.Button(label=label, style=style)
+                button.callback = callback
+                management.append(button)
+        if len(codes) > 25:
+            for label, delta in (("Previous", -1), ("Next", 1)):
+                button = discord.ui.Button(label=label, disabled=bool(draft) or not 0 <= self.page + delta <= (len(codes)-1)//25)
+                async def turn(interaction, step=delta):
+                    await interaction.response.edit_message(view=ErrorEditor(store, actor, code, page=self.page + step))
+                button.callback = turn
+                management.append(button)
         self.add_item(discord.ui.Container(
             discord.ui.TextDisplay("**Error editor**" + (" - Unsaved preview" if draft else "")),
             discord.ui.ActionRow(picker),
             discord.ui.TextDisplay(f"**{code} - {safe_text(entry['title'])}**"),
             discord.ui.TextDisplay(safe_text(response_text(entry))),
-            discord.ui.ActionRow(*controls)))
+            discord.ui.ActionRow(*controls),
+            *([discord.ui.ActionRow(*management)] if management else [])))
 
     async def interaction_check(self, interaction):
         if authorized(interaction, self.actor):
@@ -137,28 +159,51 @@ class ErrorEditor(discord.ui.LayoutView):
         await interaction.response.edit_message(view=ErrorEditor(self.store, self.actor, code))
 
     async def edit(self, interaction):
+        if not self.draft and self.store.get(self.code) is None:
+            await respond(interaction, "This error was deleted. Reopen /gt_errors.")
+            return
         await interaction.response.send_modal(ErrorModal(self))
 
     async def test(self, interaction):
+        entry = self.draft or self.store.get(self.code)
+        if entry is None:
+            await respond(interaction, "This error was deleted. Reopen /gt_errors.")
+            return
         await interaction.response.send_message(
-            view=response_view(self.draft or self.store.get(self.code)), ephemeral=True,
+            view=response_view(entry), ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none())
 
     async def discard(self, interaction):
-        await interaction.response.edit_message(view=ErrorEditor(self.store, self.actor, self.code))
+        code = self.code if self.store.get(self.code) else self.store.list_codes()[0]
+        await interaction.response.edit_message(view=ErrorEditor(self.store, self.actor, code))
 
     async def save(self, interaction):
         if not self.draft or self.store.get(self.code) != self.original:
             await respond(interaction, "This error changed since you opened it. Discard and reopen the editor.")
             return
         try:
-            self.store.edit_response(self.code, self.draft["title"], response_text(self.draft))
+            if self.original is None:
+                self.store.add(self.code, self.draft["title"], response_text(self.draft), self.draft["severity"])
+            else:
+                self.store.edit_response(self.code, self.draft["title"], response_text(self.draft))
         except (OSError, ValueError):
             await respond(interaction, "Could not save changes. Your previous response is still active.")
             return
-        audit.info("iOS diagnostics actor=%d action=edit result=success code=%s", self.actor, self.code)
+        audit.info("iOS diagnostics actor=%d action=%s result=success code=%s", self.actor,
+                   "add" if self.original is None else "edit", self.code)
         await interaction.response.edit_message(view=ErrorEditor(self.store, self.actor, self.code))
         await interaction.followup.send("Changes saved.", ephemeral=True)
+
+    async def add_error(self, interaction):
+        await interaction.response.send_modal(AddErrorModal(self))
+
+    async def confirm_delete(self, interaction):
+        if not self.store.is_custom(self.code):
+            await respond(interaction, "Only custom errors can be deleted.")
+            return
+        await interaction.response.send_message(
+            f"Delete {self.code}? This removes its saved wording and lookup.",
+            view=ResetConfirmation(self, delete=True), ephemeral=True)
 
     async def confirm_reset(self, interaction):
         if self.draft:
@@ -169,8 +214,11 @@ class ErrorEditor(discord.ui.LayoutView):
 
 
 class ResetConfirmation(discord.ui.View):
-    def __init__(self, editor):
+    def __init__(self, editor, delete=False):
         super().__init__(timeout=120)
+        self.delete = delete
+        if delete:
+            self.reset_error.label = "Delete error"
         self.editor = editor
         self.original = editor.store.get(editor.code)
 
@@ -187,18 +235,55 @@ class ResetConfirmation(discord.ui.View):
             await respond(interaction, "This error changed. Open the editor again.")
             return
         try:
-            e.store.reset(e.code)
+            if self.delete:
+                e.store.delete(e.code)
+            else:
+                e.store.reset(e.code)
         except (OSError, ValueError):
             await respond(interaction, "Could not reset. Your previous response is still active.")
             return
-        audit.info("iOS diagnostics actor=%d action=reset result=success code=%s", e.actor, e.code)
-        await interaction.response.edit_message(content="Default wording restored. Reopen /gt_errors to refresh.", view=None)
+        audit.info("iOS diagnostics actor=%d action=%s result=success code=%s", e.actor,
+                   "delete" if self.delete else "reset", e.code)
+        await interaction.response.edit_message(content=("Error deleted." if self.delete else "Default wording restored.") + " Reopen /gt_errors to refresh.", view=None)
         self.stop()
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction, button):
         await interaction.response.edit_message(content="Reset cancelled.", view=None)
         self.stop()
+
+
+class AddErrorModal(discord.ui.Modal, title="Add error"):
+    def __init__(self, editor):
+        super().__init__(timeout=300)
+        self.editor = editor
+        self.code = discord.ui.TextInput(label="Error code", placeholder="GT-EXAMPLE-001", max_length=17)
+        self.heading = discord.ui.TextInput(label="Title", max_length=100)
+        self.description = discord.ui.TextInput(label="Description", style=discord.TextStyle.paragraph, max_length=1704)
+        self.severity = discord.ui.TextInput(label="Severity", placeholder="ERROR or WARNING", default="ERROR", max_length=7)
+        for field in (self.code, self.heading, self.description, self.severity):
+            self.add_item(field)
+
+    async def on_submit(self, interaction):
+        e = self.editor
+        if not authorized(interaction, e.actor):
+            await respond(interaction, "You are not authorized to manage iOS diagnostics.")
+            return
+        try:
+            code = normalize_code(self.code.value)
+            if e.store.get(code):
+                raise CatalogueError("That error code already exists")
+            severity = self.severity.value.strip().upper()
+            if severity not in ("ERROR", "WARNING"):
+                raise CatalogueError("Choose ERROR or WARNING")
+            title, description = self.heading.value.strip(), self.description.value.strip()
+            if not title or not description:
+                raise CatalogueError("Title and description cannot be empty")
+        except CatalogueError as exc:
+            await respond(interaction, str(exc))
+            return
+        draft = {"code": code, "title": title, "description": description, "severity": severity}
+        await interaction.response.edit_message(view=ErrorEditor(e.store, e.actor, code, draft))
 
 
 class ErrorModal(discord.ui.Modal, title="Edit error"):
@@ -222,7 +307,7 @@ class ErrorModal(discord.ui.Modal, title="Edit error"):
         if not title or not description:
             await respond(interaction, "Title and description cannot be empty.")
             return
-        draft = {**self.original, "title": title, "description": description}
+        draft = {**(e.draft or self.original), "title": title, "description": description}
         await interaction.response.edit_message(view=ErrorEditor(e.store, e.actor, e.code, draft, self.original))
 
 

@@ -73,6 +73,36 @@ class DiagnosticTests(unittest.TestCase):
         self.store.reload()
         self.assertEqual(self.store.get("GT-AUTH-001")["title"], "Repaired guidance")
 
+    def test_custom_error_lifecycle(self):
+        code = "GT-TEST-001"
+        self.store.add(code.lower(), "Example", "Test guidance", "WARNING")
+        self.assertTrue(self.store.is_custom(code))
+        self.assertEqual(self.store.get(code)["severity"], "WARNING")
+        self.store.edit_response(code, "Edited", "Edited guidance")
+        restarted = DiagnosticStore(ROOT / "gt_error_codes.json", self.path)
+        self.assertEqual(restarted.get(code)["description"], "Edited guidance")
+        restarted.reset(code)
+        self.assertEqual(restarted.get(code)["description"], "Test guidance")
+        restarted.delete(code)
+        self.assertIsNone(DiagnosticStore(ROOT / "gt_error_codes.json", self.path).get(code))
+
+    def test_custom_errors_protect_bundled_and_reject_invalid(self):
+        for code, severity in (("GT-AUTH-001", "ERROR"), ("bad", "ERROR"), ("GT-TEST-001", "INFO")):
+            with self.assertRaises(CatalogueError):
+                self.store.add(code, "Title", "Description", severity)
+        with self.assertRaises(CatalogueError):
+            self.store.delete("GT-AUTH-001")
+        self.assertFalse(self.path.exists())
+
+    def test_legacy_overrides_survive_custom_add(self):
+        self.path.write_text(json.dumps({"schema": 1, "overrides": {
+            "GT-AUTH-001": {"title": "Old edit"}}}))
+        self.store.reload()
+        self.store.add("GT-TEST-001", "New", "Guidance", "ERROR")
+        restarted = DiagnosticStore(ROOT / "gt_error_codes.json", self.path)
+        self.assertEqual(restarted.get("GT-AUTH-001")["title"], "Old edit")
+        self.assertEqual(restarted.get("GT-TEST-001")["title"], "New")
+
     def test_avoid_unbounded_overrides(self):
         self.path.write_text('x' * 40_000)
         with self.assertRaises(CatalogueError):
