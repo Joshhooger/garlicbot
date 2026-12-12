@@ -7,12 +7,15 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import discord
-from discord import app_commands
 from discord.ext import commands
 
-import garlic_discord_mod as garlicbot
-from gt_diagnostics import DiagnosticStore
-from gt_discord import register_gt_diagnostics, response_text, ErrorEditor, ErrorModal, response_view
+from fakes import bot_user, sent_view
+from fakes import message as fake_message
+from garlicbot import bot as garlicbot
+from garlicbot import chat, playstation_errors, tickets
+from garlicbot.gt_diagnostics import DiagnosticStore
+from garlicbot.gt_discord import ErrorEditor, register_gt_diagnostics, response_text
+from garlicbot.ui import view_color, view_links, view_text
 
 
 class DiscordTests(unittest.IsolatedAsyncioTestCase):
@@ -42,27 +45,19 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         )
 
     def message(self, content, reference=None, mention=True):
-        return SimpleNamespace(
-            content=content, reference=reference,
-            author=SimpleNamespace(bot=False, id=111, display_name="test"),
-            guild=SimpleNamespace(me=None, text_channels=[]),
-            mentions=[self.user] if mention else [],
-            role_mentions=[],
-            channel=SimpleNamespace(id=10, name="support", fetch_message=AsyncMock()),
-            reply=AsyncMock(),
-        )
+        return fake_message(content, user=self.user, reference=reference, mention=mention)
 
     async def asyncSetUp(self):
-        self.user = SimpleNamespace(id=222)
-        for name, value in {
-            "gt_diagnostics": self.store,
-            "_handle_ticket_close": AsyncMock(return_value=False),
-            "_ticket_flow_message": AsyncMock(return_value=False),
-            "_handle_ticket_message": AsyncMock(return_value=False),
-            "_mention_cooldowns": {},
-            "chat_reply": AsyncMock(),
-        }.items():
-            replacement = patch.object(garlicbot, name, value)
+        self.user = bot_user()
+        for target, name, value in (
+            (garlicbot, "gt_diagnostics", self.store),
+            (tickets, "close_from_message", AsyncMock(return_value=False)),
+            (tickets, "follow_ticket", AsyncMock(return_value=False)),
+            (tickets, "open_ticket", AsyncMock(return_value=False)),
+            (garlicbot, "_mention_cooldowns", {}),
+            (chat, "reply", AsyncMock()),
+        ):
+            replacement = patch.object(target, name, value)
             replacement.start()
             self.addCleanup(replacement.stop)
         replacement = patch.object(garlicbot.bot._connection, "user", self.user)
@@ -78,17 +73,17 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
                 entry = self.store.get(code)
                 container = view.children[0]
                 self.assertEqual(container.children[0].content, f"**{code} - {discord.utils.escape_markdown(entry['title'])}**")
-                self.assertEqual(container.accent_colour.value, 0xED4245 if entry["severity"] == "ERROR" else 0xFEE75C)
+                self.assertEqual(view_color(view), 0xED4245 if entry["severity"] == "ERROR" else 0xFEE75C)
                 self.assertEqual(container.children[1].content, discord.utils.escape_markdown(response_text(entry)))
                 self.assertEqual(len(container.children), 2)
-        garlicbot.chat_reply.assert_not_awaited()
+        chat.reply.assert_not_awaited()
 
     async def test_mention_only_reply_resolves_error(self):
         reference = SimpleNamespace(resolved=SimpleNamespace(content="GT-JB-003"))
         message = self.message("<@222>", reference)
         await garlicbot.on_message(message)
         self.assertIn("GT-JB-003", message.reply.await_args.kwargs["view"].children[0].children[0].content)
-        garlicbot._ticket_flow_message.assert_not_awaited()
+        tickets.follow_ticket.assert_not_awaited()
 
     async def test_unresolved_reply_fetches_original(self):
         reference = SimpleNamespace(resolved=None, message_id=11, channel_id=10)
@@ -101,14 +96,14 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
     async def test_unknown_code_does_not_use_ai(self):
         message = self.message("<@222> GT-JB-002")
         await garlicbot.on_message(message)
-        self.assertIn("I couldn\'t find", message.reply.await_args.args[0])
-        garlicbot.chat_reply.assert_not_awaited()
+        self.assertIn("Unknown code", view_text(sent_view(message.reply)))
+        chat.reply.assert_not_awaited()
 
     async def test_unmentioned_codes_do_not_trigger_lookup(self):
         message = self.message("GT-JB-003", mention=False)
         with (
-            patch.object(garlicbot, "claude_check", AsyncMock(return_value={})),
-            patch.object(garlicbot, "REACT_CHANCE", 0),
+            patch("garlicbot.moderation.check", AsyncMock(return_value={})),
+            patch("garlicbot.config.REACT_CHANCE", 0),
         ):
             await garlicbot.on_message(message)
         message.reply.assert_not_awaited()
@@ -116,10 +111,11 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
     async def test_playstation_error_uses_existing_lookup(self):
         sample = {"code": "CE-30001-4", "platform": "ps4", "desc": "Sample PlayStation error"}
         message = self.message("<@222> ce-30001-4")
-        with patch.object(garlicbot, "_error_codes", [sample]):
+        with patch.object(playstation_errors, "_database", lambda: (sample,)):
             await garlicbot.on_message(message)
             await asyncio.sleep(0)
-        self.assertIn("Sample PlayStation error", message.reply.await_args.args[0])
+        self.assertIn("Sample PlayStation error", view_text(sent_view(message.reply)))
+        self.assertIn("https://garlicsaves.com/tools/error-lookup?q=CE-30001-4&platform=all", view_links(sent_view(message.reply)))
 
     async def test_dm_lookup_matches_public(self):
         dm = self.message("GT-AUTH-001", mention=False)
@@ -161,7 +157,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             interaction.guild = guild
             self.assertFalse(await editor.interaction_check(interaction))
             await self.command("gt_errors")(interaction)
-            self.assertIn("not authorized", interaction.response.send_message.await_args.args[0])
+            self.assertIn("not authorized", view_text(sent_view(interaction.response.send_message)))
         self.assertFalse(self.overrides.exists())
 
     async def test_custom_draft_and_public_lookup(self):

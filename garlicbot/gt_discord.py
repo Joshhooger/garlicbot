@@ -7,7 +7,8 @@ import re
 import discord
 from discord import app_commands
 
-from gt_diagnostics import CatalogueError, DiagnosticStore, normalize_code
+from .gt_diagnostics import CatalogueError, DiagnosticStore, normalize_code
+from .ui import NO_PINGS, Colors, card, escape
 
 GT_ERROR_RE = re.compile(r"\bGT-[A-Z]{2,10}-[0-9]{3}\b", re.IGNORECASE | re.ASCII)
 audit = logging.getLogger("garlicbot.gt_diagnostics")
@@ -20,37 +21,8 @@ def owner_ids() -> set[int]:
 
 async def respond(interaction: discord.Interaction, text: str) -> None:
     await interaction.response.send_message(
-        text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
+        view=card("iOS diagnostics", escape(text), color=Colors.MUTED), ephemeral=True, allowed_mentions=NO_PINGS
     )
-
-
-async def run_edit(interaction: discord.Interaction, action: str, operation,
-                   code: str = "", field: str = "") -> None:
-    actor = interaction.user.id
-    if actor not in owner_ids():
-        audit.info("iOS diagnostics actor=%d action=%s result=denied", actor, action)
-        await respond(interaction, "You are not authorized to manage iOS diagnostics.")
-        return
-
-    try:
-        canonical_code = normalize_code(code) if action != "reload" else "-"
-        operation()
-    except CatalogueError as exc:
-        audit.info("iOS diagnostics actor=%d action=%s result=rejected", actor, action)
-        await respond(interaction, f"Change rejected: {exc}. Current guidance is still active.")
-        return
-    except (OSError, ValueError):
-        audit.warning("iOS diagnostics actor=%d action=%s result=invalid_file", actor, action)
-        await respond(interaction, "Could not read or save diagnostic data. Current guidance is still active.")
-        return
-
-    audit.info("iOS diagnostics actor=%d action=%s result=success code=%s field=%s",
-               actor, action, canonical_code, field or "-")
-    await respond(interaction, {
-        "edit": "Diagnostic guidance updated.",
-        "reset": "Diagnostic guidance reset.",
-        "reload": "Diagnostic catalogue reloaded.",
-    }[action])
 
 
 def register_gt_diagnostics(bot: discord.Client) -> DiagnosticStore:
@@ -66,7 +38,7 @@ def register_gt_diagnostics(bot: discord.Client) -> DiagnosticStore:
             return
         await interaction.response.send_message(
             view=ErrorEditor(store, interaction.user.id, store.list_codes()[0]),
-            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            ephemeral=True, allowed_mentions=NO_PINGS)
 
     return store
 
@@ -83,7 +55,7 @@ def response_text(entry):
 
 def response_view(entry):
     view = discord.ui.LayoutView(timeout=None)
-    colors = {"INFO": 0x5865F2, "WARNING": 0xFEE75C, "ERROR": 0xED4245, "CRITICAL": 0xED4245}
+    colors = {"INFO": Colors.INFO, "WARNING": Colors.WARN, "ERROR": Colors.ERROR, "CRITICAL": Colors.ERROR}
     view.add_item(discord.ui.Container(
         discord.ui.TextDisplay(f"**{entry['code']} - {safe_text(entry['title'])}**"),
         discord.ui.TextDisplay(safe_text(response_text(entry))),
@@ -96,8 +68,10 @@ class ErrorEditor(discord.ui.LayoutView):
         super().__init__(timeout=600)
         self.store, self.actor, self.code = store, actor, code
         self.draft, self.original = draft, original
-        entry = draft or store.get(code)
         codes = store.list_codes()
+        if draft is None and store.get(code) is None:
+            code = self.code = codes[0]
+        entry = draft or store.get(code)
         self.page = (codes.index(code) // 25 if code in codes else 0) if page is None else page
         self.page = max(0, min(self.page, (len(codes) - 1) // 25))
         picker = discord.ui.Select(placeholder="Select an error", options=[
@@ -171,7 +145,7 @@ class ErrorEditor(discord.ui.LayoutView):
             return
         await interaction.response.send_message(
             view=response_view(entry), ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none())
+            allowed_mentions=NO_PINGS)
 
     async def discard(self, interaction):
         code = self.code if self.store.get(self.code) else self.store.list_codes()[0]
@@ -192,7 +166,7 @@ class ErrorEditor(discord.ui.LayoutView):
         audit.info("iOS diagnostics actor=%d action=%s result=success code=%s", self.actor,
                    "add" if self.original is None else "edit", self.code)
         await interaction.response.edit_message(view=ErrorEditor(self.store, self.actor, self.code))
-        await interaction.followup.send("Changes saved.", ephemeral=True)
+        await interaction.followup.send(view=card("Changes saved", color=Colors.OK), ephemeral=True, allowed_mentions=NO_PINGS)
 
     async def add_error(self, interaction):
         await interaction.response.send_modal(AddErrorModal(self))
@@ -318,7 +292,7 @@ class ErrorModal(discord.ui.Modal, title="Edit error"):
 
 
 def safe_text(value: str) -> str:
-    return discord.utils.escape_mentions(discord.utils.escape_markdown(value))
+    return escape(value)
 
 
 async def handle_gt_mention(message: discord.Message, bot_user: discord.ClientUser,
@@ -344,11 +318,11 @@ async def handle_gt_mention(message: discord.Message, bot_user: discord.ClientUs
 
     code = match.group().upper()
     entry = store.get(code)
-    options = {"mention_author": False, "allowed_mentions": discord.AllowedMentions.none()}
+    options = {"mention_author": False, "allowed_mentions": NO_PINGS}
     if entry is None:
         await message.reply(
-            f"I couldn't find **{code}** in the GarlicTransfer iOS error list. "
-            "Double-check the code in the app’s diagnostic report.", **options
+            view=card(f"{code} - Unknown code", "Double-check the code in the app’s diagnostic report.",
+                      color=Colors.MUTED), **options
         )
         return True
 

@@ -8,8 +8,7 @@ import re
 import tempfile
 from pathlib import Path
 
-BASE = Path(__file__).resolve().parent
-CATALOGUE_FILE = BASE / "gt_error_codes.json"
+from .config import GT_ERROR_CODES_FILE as CATALOGUE_FILE
 DEFAULT_OVERRIDES = Path.home() / ".config" / "garlicbot" / "gt-error-overrides.json"
 CODE_PATTERN = re.compile(r"GT-[A-Z]{2,10}-[0-9]{3}\Z", re.IGNORECASE | re.ASCII)
 TEXT_LIMITS = {"title": 100, "meaning": 500, "recovery": 700, "troubleshooting": 500}
@@ -124,7 +123,7 @@ class DiagnosticStore:
     def _read_base(self) -> dict:
         base = validate_catalogue(json.loads(self.catalogue_path.read_text("utf-8")))
         if self.catalogue_path.resolve() == CATALOGUE_FILE.resolve():
-            display_path = BASE / "gt_display_guidance.json"
+            display_path = CATALOGUE_FILE.with_name("gt_display_guidance.json")
             guidance = validate_overrides(json.loads(display_path.read_text("utf-8")), base)
             if set(guidance) != set(base) or any(set(fields) != {"title", "meaning", "recovery"} for fields in guidance.values()):
                 raise CatalogueError("Incomplete Discord display guidance")

@@ -1,0 +1,24 @@
+[project]
+name = "garlicbot"
+version = "2.0.0"
+description = "Discord moderation and support bot for the GarlicSaves community"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "aiohttp>=3.9",
+    "discord.py>=2.6,<3",  # Components V2 (LayoutView) arrived in 2.6
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"garlicbot/prompts.py" = ["W291"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["garlicbot", "fakes"]
