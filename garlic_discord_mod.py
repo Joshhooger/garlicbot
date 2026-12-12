@@ -7,6 +7,8 @@ import discord
 from discord.ext import commands, tasks
 from datetime import datetime, timedelta, timezone
 
+from gt_discord import handle_gt_mention, register_gt_diagnostics
+
 KIMI_BIN = os.environ.get("KIMI_BIN", "kimi")
 KIMI_MODEL = "kimi-code/kimi-for-coding-highspeed"
 CLAUDE_BIN = os.environ.get("CLAUDE_BIN", "claude")
@@ -160,6 +162,16 @@ intents.message_content = True
 intents.members = True
 
 bot = commands.Bot(command_prefix="!", intents=intents)
+gt_diagnostics = register_gt_diagnostics(bot)
+
+
+@bot.event
+async def setup_hook():
+    if bot.tree.get_commands():
+        try:
+            await bot.tree.sync()
+        except discord.HTTPException as exc:
+            log.warning("Could not sync iOS diagnostic commands (HTTP %s)", exc.status)
 
 # React cooldown: at most once per 10 minutes
 last_react_time = 0
@@ -1024,10 +1036,13 @@ async def on_message(message):
 
     if await _handle_ticket_close(message):
         return
+    if await handle_gt_mention(message, bot.user, gt_diagnostics):
+        return
     if await _ticket_flow_message(message):
         return
     if await _handle_ticket_message(message):
         return
+
 
     log.info("msg in #%s from %s: %s", message.channel.name, member.display_name, text[:80])
 
