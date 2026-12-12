@@ -75,17 +75,22 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
                 message = self.message(f"<@222> What does {code.lower()} mean?")
                 await garlicbot.on_message(message)
                 embed = message.reply.await_args.kwargs["embed"]
-                self.assertEqual(embed.title, "GarlicTransfer iOS diagnostics")
                 entry = self.store.get(code)
-                for field in ("code", "severity", "title", "meaning", "recovery"):
+                self.assertEqual(embed.title, f"{code} | {discord.utils.escape_markdown(entry['title'])}")
+                self.assertEqual(embed.footer.text, "GarlicTransfer iOS")
+                self.assertEqual(embed.color.value, 0xED4245 if entry["severity"] == "ERROR" else 0xFEE75C)
+                for field in ("meaning", "recovery"):
                     self.assertIn(discord.utils.escape_markdown(entry[field]), embed.description)
+                self.assertIn("**How to fix it**", embed.description)
+                for label in ("**Severity:**", "**Meaning:**", "**Recovery:**"):
+                    self.assertNotIn(label, embed.description)
         garlicbot.chat_reply.assert_not_awaited()
 
     async def test_mention_only_reply_resolves_error(self):
         reference = SimpleNamespace(resolved=SimpleNamespace(content="GT-JB-003"))
         message = self.message("<@222>", reference)
         await garlicbot.on_message(message)
-        self.assertIn("GT-JB-003", message.reply.await_args.kwargs["embed"].description)
+        self.assertIn("GT-JB-003", message.reply.await_args.kwargs["embed"].title)
         garlicbot._ticket_flow_message.assert_not_awaited()
 
     async def test_unresolved_reply_fetches_original(self):
@@ -94,12 +99,12 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         message.channel.fetch_message.return_value = SimpleNamespace(content="GT-JB-003")
         await garlicbot.on_message(message)
         message.channel.fetch_message.assert_awaited_once_with(11)
-        self.assertIn("GT-JB-003", message.reply.await_args.kwargs["embed"].description)
+        self.assertIn("GT-JB-003", message.reply.await_args.kwargs["embed"].title)
 
     async def test_unknown_code_does_not_use_ai(self):
         message = self.message("<@222> GT-JB-002")
         await garlicbot.on_message(message)
-        self.assertIn("Unknown GarlicTransfer iOS diagnostic code", message.reply.await_args.args[0])
+        self.assertIn("I couldn\'t find", message.reply.await_args.args[0])
         garlicbot.chat_reply.assert_not_awaited()
 
     async def test_unmentioned_codes_do_not_trigger_lookup(self):

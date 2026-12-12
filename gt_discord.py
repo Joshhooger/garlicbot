@@ -112,19 +112,20 @@ async def handle_gt_mention(message: discord.Message, bot_user: discord.ClientUs
     options = {"mention_author": False, "allowed_mentions": discord.AllowedMentions.none()}
     if entry is None:
         await message.reply(
-            f"Unknown GarlicTransfer iOS diagnostic code **{code}**. "
-            "Check the code in the app’s diagnostic report.", **options
+            f"I couldn't find **{code}** in the GarlicTransfer iOS error list. "
+            "Double-check the code in the app’s diagnostic report.", **options
         )
         return True
 
     description = (
-        f"**{code}** — {safe_text(entry['title'])}\n"
-        f"**Severity:** {entry['severity']}\n"
-        f"**Meaning:** {safe_text(entry['meaning'])}\n"
-        f"**Recovery:** {safe_text(entry['recovery'])}"
+        f"{safe_text(entry['meaning'])}\n\n"
+        f"**How to fix it**\n{safe_text(entry['recovery'])}"
     )
     if "troubleshooting" in entry:
-        description += f"\n**Troubleshooting:** {safe_text(entry['troubleshooting'])}"
-    await message.reply(embed=discord.Embed(title="GarlicTransfer iOS diagnostics",
-                                           description=description), **options)
+        description += f"\n\n{safe_text(entry['troubleshooting'])}"
+    colors = {"INFO": 0x5865F2, "WARNING": 0xFEE75C, "ERROR": 0xED4245, "CRITICAL": 0xED4245}
+    embed = discord.Embed(title=f"{code} | {safe_text(entry['title'])}",
+                          description=description, color=colors[entry["severity"]])
+    embed.set_footer(text="GarlicTransfer iOS")
+    await message.reply(embed=embed, **options)
     return True

@@ -34,6 +34,8 @@ Mention GarlicBot with a code, such as `@garlicbot GT-AUTH-001`, or reply to a
 message containing the code with a GarlicBot mention. The bundled catalogue
 comes from [GarlicTransfer iOS at a13b96d](https://github.com/jxz4y/GarlicTransfer-iOS/blob/a13b96d7c8866bf51064f47f617d2b6ecec2100e/App/Resources/DiagnosticCatalog.json).
 
+Discord uses separately written, plain-language guidance in `gt_display_guidance.json`. The original iOS catalogue remains unchanged. Local maintainer overrides take precedence over this guidance.
+
 Set `GT_DIAGNOSTICS_OWNER_IDS` in the bot service environment to a
 comma-separated list of authorized Discord user IDs to register the editor.
 The commands appear in direct messages with the bot. Other users may see

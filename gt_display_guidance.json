@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "overrides": {
+    "GT-AUTH-001": {
+      "title": "GarlicSaves authorization revoked",
+      "meaning": "GarlicSaves no longer accepts your app’s authorization.",
+      "recovery": "Open Settings → Oracle and authorize the same GarlicSaves account again.\nCheck any jobs already submitted before trying again."
+    },
+    "GT-AUTH-002": {
+      "title": "Account check timed out",
+      "meaning": "The app couldn’t finish checking your GarlicSaves account. This doesn’t mean you’ve lost authorization.",
+      "recovery": "Check your internet connection and retry the account check. Keep your existing authorization and PS5 pairing."
+    },
+    "GT-AUTH-003": {
+      "title": "Approval code request timed out",
+      "meaning": "The app couldn’t finish requesting a new GarlicSaves approval code.",
+      "recovery": "Check your internet connection, then request a new code. Don’t reuse an expired code."
+    },
+    "GT-JB-001": {
+      "title": "Local worker not ready",
+      "meaning": "The app couldn’t confirm that a compatible worker is ready on your jailbroken PS5.",
+      "recovery": "Make sure you selected the correct PS5 and allowed Local Network access on your device. Check that the worker is listening, then run all JB diagnostics."
+    },
+    "GT-JB-003": {
+      "title": "Local helper not responding",
+      "meaning": "The helper was sent to your PS5, but the app didn’t get a response from a compatible worker.",
+      "recovery": "Check the payload log on your PS5 and run all JB diagnostics. Check whether the helper is already running before sending it again."
+    },
+    "GT-JB-004": {
+      "title": "Local helper failed verification",
+      "meaning": "The helper included with your app didn’t pass its integrity check.",
+      "recovery": "Install a trusted build of GarlicTransfer iOS. If it still happens, report your app version and build number. Don’t bypass the verification."
+    },
+    "GT-JB-005": {
+      "title": "Local save processing failed",
+      "meaning": "Your local worker couldn’t finish processing the save. The worker log may explain why.",
+      "recovery": "Check the original save before retrying. If you need help, share the local diagnostics and PS5 helper log after removing private information."
+    },
+    "GT-PAIR-001": {
+      "title": "PS5 pairing timed out",
+      "meaning": "Pairing took too long to complete. GarlicSaves may still be working on a pairing request.",
+      "recovery": "Check your GarlicSaves dashboard for the existing request. Wait for the reconnect cooldown before trying again. Keep your existing pairing."
+    },
+    "GT-PAIR-002": {
+      "title": "PS5 pairing failed",
+      "meaning": "The app couldn’t obtain the keys needed to finish pairing with your PS5.",
+      "recovery": "Check your selected Transfer Oracle and review the pairing log before reconnecting. Remove private information before sharing the log."
+    },
+    "GT-QUEUE-001": {
+      "title": "GarlicSaves temporarily unavailable",
+      "meaning": "The app couldn’t check your account, queue or job status. It doesn’t know whether your existing jobs have failed.",
+      "recovery": "Check whether GarlicSaves is online. Keep your queued saves and accepted jobs. Don’t resubmit a job unless you know the previous request failed."
+    },
+    "GT-QUEUE-002": {
+      "title": "Job status unavailable",
+      "meaning": "The app can’t find or access a job that was already accepted. That doesn’t necessarily mean it failed.",
+      "recovery": "Check your GarlicSaves dashboard using the same account and original app installation. Confirm the job’s status before using the recovery option."
+    },
+    "GT-ENC-001": {
+      "title": "Encryption batch failed",
+      "meaning": "GarlicSaves confirmed that a batch of saves failed to encrypt.",
+      "recovery": "Check the worker error for the reason. Use the individual retry option only for saves confirmed to have failed."
+    },
+    "GT-UPLOAD-001": {
+      "title": "PS5 upload timed out",
+      "meaning": "The app couldn’t find your PS5 for upload or finish connecting to its transfer session in time.",
+      "recovery": "Check your PS5 and its Data Transfer screen. If the upload may have started, check which saves are already on the console before retrying."
+    },
+    "GT-VOL-001": {
+      "title": "Volunteer worker failed verification",
+      "meaning": "The official volunteer worker release or payload didn’t pass its integrity check.",
+      "recovery": "Check the official release details and report your app build. Don’t bypass the verification."
+    }
+  }
+}

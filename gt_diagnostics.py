@@ -99,7 +99,14 @@ class DiagnosticStore:
             log.warning("Invalid iOS diagnostic overrides at startup; using bundled guidance")
 
     def _read_base(self) -> dict:
-        return validate_catalogue(json.loads(self.catalogue_path.read_text("utf-8")))
+        base = validate_catalogue(json.loads(self.catalogue_path.read_text("utf-8")))
+        if self.catalogue_path.resolve() == CATALOGUE_FILE.resolve():
+            display_path = BASE / "gt_display_guidance.json"
+            guidance = validate_overrides(json.loads(display_path.read_text("utf-8")), base)
+            if set(guidance) != set(base) or any(set(fields) != {"title", "meaning", "recovery"} for fields in guidance.values()):
+                raise CatalogueError("Incomplete Discord display guidance")
+            base = {code: {**entry, **guidance[code]} for code, entry in base.items()}
+        return base
 
     def _read_overrides(self, base: dict) -> dict:
         try:
