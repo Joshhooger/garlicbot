@@ -13,3 +13,13 @@ class AutoResponseTests(unittest.TestCase):
     def test_editable_triggers(self):
         self.assertFalse(autoresponse.matches("free queue", ["custom phrase"]))
         self.assertTrue(autoresponse.matches("CUSTOM phrase!", ["custom phrase"]))
+
+    def test_natural_questions(self):
+        for text in ("is garlic down", "when is free going to be back up",
+                     "when is free coming back", "is free working again",
+                     "why is garlic not working", "when will free be available"):
+            with self.subTest(text=text):
+                self.assertTrue(autoresponse.matches(text, []))
+        self.assertFalse(autoresponse.matches("free games are back", []))
+        self.assertFalse(autoresponse.matches("is garlic down", [], False))
+        self.assertTrue(autoresponse.matches("is garlic down", ["is garlic down"], False))
