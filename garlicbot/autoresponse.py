@@ -172,4 +172,6 @@ def register(bot):
             await interaction.response.send_message(summary[:1900], ephemeral=True,
                                                     allowed_mentions=discord.AllowedMentions.none())
 
+    app_commands.allowed_installs(guilds=True, users=True)(group)
+    app_commands.allowed_contexts(guilds=False, dms=True, private_channels=True)(group)
     bot.tree.add_command(group)
