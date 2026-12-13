@@ -19,7 +19,7 @@ from .ui import Colors, Link, card, reply_card
 FILE = Path(os.environ.get("GARLICBOT_AUTORESPONSE_FILE", "~/.garlicbot_autoresponse.json")).expanduser()
 DEFAULTS = {
     "enabled": True,
-    "editor_ids": [1250811463522848799],
+    "editor_ids": [],
     "triggers": ["free queue", "free processing", "free decrypt", "decrypt for free",
                  "garlic is down", "garlic down", "garlicsaves is down", "garlicsaves down",
                  "garlic isn't working", "garlicsaves isn't working", "free alternative",
