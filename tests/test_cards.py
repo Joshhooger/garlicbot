@@ -7,8 +7,8 @@ import discord
 
 from fakes import bot_user, sent_view
 from fakes import message as fake_message
-from garlicbot import bot as garlicbot
 from garlicbot import autoresponse, chat, playstation_errors, support
+from garlicbot import bot as garlicbot
 from garlicbot.status import StatusResult, assessment, status_card
 from garlicbot.ui import (
     SEP,
