@@ -200,10 +200,9 @@ class CannedAnswerTests(unittest.IsolatedAsyncioTestCase):
             second = await self.ask("when is free going to be back up")
             duplicate = await self.ask("when is free coming back")
         view = sent_view(first.reply)
-        self.assertIn("[GarlicSaves](https://garlicsaves.com/donate/priority) - Queue Notice", view_text(view))
-        self.assertIn("until further notice", view_text(view))
-        self.assertIn("3 waiting", view_text(view))
-        self.assertEqual(view_color(view), 0xE67E22)
+        self.assertEqual(view_text(view), view_text(status_card(StatusResult(
+            True, 0.2, 200, dict(ONLINE, free_queue_closed=True)))))
+        self.assertEqual(view_color(view), Colors.OK)
         view = sent_view(second.reply)
         self.assertIn("[GarlicSaves](https://garlicsaves.com/donate/priority) - Free Queue", view_text(view))
         self.assertIn("No ETA yet", view_text(view))
@@ -212,6 +211,15 @@ class CannedAnswerTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(message.reply.await_args.kwargs["mention_author"])
         duplicate.reply.assert_not_awaited()
         self.assertEqual(fetch.await_count, 2)
+
+    async def test_free_access_keeps_compact_notice(self):
+        with patch.object(autoresponse, "fetch_status", AsyncMock(return_value=StatusResult(
+                True, 0.2, 200, dict(ONLINE, free_queue_closed=True)))):
+            message = await self.ask("is free up")
+        view = sent_view(message.reply)
+        self.assertIn("Queue Notice", view_text(view))
+        self.assertIn("3 waiting", view_text(view))
+        self.assertEqual(view_color(view), 0xE67E22)
 
     async def test_unknown_queue_does_not_promote_priority(self):
         with patch.object(autoresponse, "fetch_status", AsyncMock(return_value=StatusResult(
