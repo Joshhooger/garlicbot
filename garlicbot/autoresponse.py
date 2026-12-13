@@ -12,13 +12,13 @@ import discord
 from discord import app_commands
 
 from . import config
-from .gt_discord import authorized
 from .status import fetch_status, status_card
 from .ui import Colors, Link, card, reply_card
 
 FILE = Path(os.environ.get("GARLICBOT_AUTORESPONSE_FILE", "~/.garlicbot_autoresponse.json")).expanduser()
 DEFAULTS = {
     "enabled": True,
+    "editor_ids": [],
     "triggers": ["free queue", "free processing", "free decrypt", "decrypt for free",
                  "garlic is down", "garlic down", "garlicsaves is down", "garlicsaves down",
                  "garlic isn't working", "garlicsaves isn't working", "free alternative",
@@ -126,6 +126,43 @@ def save(data):
         os.replace(path, FILE)
     finally:
         path.unlink(missing_ok=True)
+
+
+def primary_owner():
+    # The first configured owner is the immutable access administrator.
+    raw = os.environ.get("GARLICBOT_PRIMARY_OWNER_ID", "").strip()
+    if not raw:
+        raw = os.environ.get("GT_DIAGNOSTICS_OWNER_IDS", "").split(",")[0].strip()
+    return int(raw) if re.fullmatch(r"[1-9][0-9]{16,19}", raw) else None
+
+
+def editor_authorized(interaction, actor=None, owner_only=False):
+    owner = primary_owner()
+    if owner is None or interaction.guild is not None:
+        return False
+    user = interaction.user.id
+    if actor is not None and user != actor:
+        return False
+    return user == owner or (not owner_only and user in load().get("editor_ids", []))
+
+
+def change_access(user_id, add):
+    owner = primary_owner()
+    if owner is None or not re.fullmatch(r"[1-9][0-9]{16,19}", user_id.strip()):
+        raise ValueError("Enter a valid Discord user ID.")
+    user = int(user_id)
+    if user == owner:
+        raise ValueError("The primary owner cannot be added or removed.")
+    settings = load()
+    editors = list(settings.get("editor_ids", []))
+    if add and user not in editors:
+        if len(editors) >= 100:
+            raise ValueError("Maximum of 100 editors.")
+        editors.append(user)
+    elif not add:
+        editors = [item for item in editors if item != user]
+    settings["editor_ids"] = editors
+    save(settings)
 
 
 def normalize(text):
@@ -262,64 +299,104 @@ async def respond(message, text):
     return True
 
 
+def edit_setting(field, value):
+    settings = load()
+    value = value.strip()
+    base_field = field.removeprefix("variant2_").removeprefix("reopening_").removeprefix("priority_").removeprefix("queue_")
+    if field in ("queue_priority_button", "queue_priority_url", "queue_outage_title", "queue_unreachable_title",
+                 "queue_outage_message", "queue_outage_color", "queue_unreachable_color"):
+        base_field = field.rsplit("_", 1)[-1]
+    if field in ("notice_stats_button", "notice_stats_url"):
+        base_field = field.rsplit("_", 1)[-1]
+    if field == "reopening_eta":
+        base_field = "message"
+    if field not in DEFAULTS or field == "editor_ids":
+        raise ValueError()
+    if field.startswith("variant2_") and base_field not in ("title", "message", "color", "button", "url", "enabled"):
+        raise ValueError()
+    if field.startswith("reopening_") and base_field not in ("title", "message", "color", "button", "url", "triggers"):
+        raise ValueError()
+    if field in ("triggers", "reopening_triggers", "service_triggers", "priority_triggers"):
+        phrases = list(dict.fromkeys(t.strip() for t in value.split(",") if t.strip()))
+        if len(phrases) > 50 or any(len(t) > 120 or not normalize(t) for t in phrases):
+            raise ValueError()
+        settings[field] = phrases
+    elif base_field == "color":
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+            raise ValueError()
+        settings[field] = value
+    elif field == "cooldown":
+        seconds = int(value)
+        if not 0 <= seconds <= 3600:
+            raise ValueError()
+        settings[field] = seconds
+    elif base_field in ("enabled", "context_matching"):
+        if value.lower() not in ("true", "false"):
+            raise ValueError()
+        settings[field] = value.lower() == "true"
+    elif base_field in ("title", "message", "button", "url", "details"):
+        limits = {"title": 200, "message": 3000, "button": 80, "url": 512, "details": 3000}
+        if not (0 if base_field in ("message", "details") and field.startswith(("queue_", "priority_")) else 1) <= len(value) <= limits[base_field]:
+            raise ValueError()
+        if base_field == "url" and not re.fullmatch(r"https://[^\s]+", value):
+            raise ValueError()
+        settings[field] = value
+    else:
+        raise ValueError()
+    save(settings)
+
+
+def reset_setting(field):
+    if field not in DEFAULTS or field == "editor_ids":
+        raise ValueError("Unknown setting.")
+    settings = load()
+    settings[field] = DEFAULTS[field]
+    save(settings)
+
+
 def register(bot):
     group = app_commands.Group(name="autoresponse", description="Manage automatic queue responses")
 
     async def check(interaction):
-        if authorized(interaction):
+        if editor_authorized(interaction):
             return True
         await interaction.response.send_message("Not authorized.", ephemeral=True)
         return False
+
+    @group.command(name="manage", description="Open the private card editor")
+    async def manage(interaction: discord.Interaction):
+        if await check(interaction):
+            from .response_editor import EditorView
+
+            await interaction.response.send_message("Choose a card or setting to edit.",
+                                                    view=EditorView(interaction.user.id), ephemeral=True)
+
+    @group.command(name="access", description="Manage card editor access by Discord user ID")
+    async def access(interaction: discord.Interaction, action: str = "list", user_id: str = ""):
+        if not editor_authorized(interaction, owner_only=True):
+            await interaction.response.send_message("Only the primary owner can manage access.", ephemeral=True)
+            return
+        if action == "list":
+            ids = [primary_owner(), *load().get("editor_ids", [])]
+            await interaction.response.send_message("Owner and editors: " + ", ".join(map(str, ids)),
+                                                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            return
+        try:
+            if action not in ("add", "remove"):
+                raise ValueError("Use add, remove or list.")
+            change_access(user_id, action == "add")
+        except (OSError, ValueError) as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        config.log.info("Card editor access %s by %s", action, interaction.user.id)
+        await interaction.response.send_message("Access updated.", ephemeral=True)
 
     @group.command(name="edit", description="Change the automatic response settings")
     async def edit(interaction: discord.Interaction, field: str, value: str):
         if not await check(interaction):
             return
-        settings = load()
-        value = value.strip()
-        base_field = field.removeprefix("variant2_").removeprefix("reopening_").removeprefix("priority_").removeprefix("queue_")
-        if field in ("queue_priority_button", "queue_priority_url", "queue_outage_title", "queue_unreachable_title",
-                     "queue_outage_message", "queue_outage_color", "queue_unreachable_color"):
-            base_field = field.rsplit("_", 1)[-1]
-        if field in ("notice_stats_button", "notice_stats_url"):
-            base_field = field.rsplit("_", 1)[-1]
-        if field == "reopening_eta":
-            base_field = "message"
         try:
-            if field not in DEFAULTS:
-                raise ValueError()
-            if field.startswith("variant2_") and base_field not in ("title", "message", "color", "button", "url", "enabled"):
-                raise ValueError()
-            if field.startswith("reopening_") and base_field not in ("title", "message", "color", "button", "url", "triggers"):
-                raise ValueError()
-            if field in ("triggers", "reopening_triggers", "service_triggers", "priority_triggers"):
-                phrases = list(dict.fromkeys(t.strip() for t in value.split(",") if t.strip()))
-                if len(phrases) > 50 or any(len(t) > 120 or not normalize(t) for t in phrases):
-                    raise ValueError()
-                settings[field] = phrases
-            elif base_field == "color":
-                if not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
-                    raise ValueError()
-                settings[field] = value
-            elif field == "cooldown":
-                seconds = int(value)
-                if not 0 <= seconds <= 3600:
-                    raise ValueError()
-                settings[field] = seconds
-            elif base_field in ("enabled", "context_matching"):
-                if value.lower() not in ("true", "false"):
-                    raise ValueError()
-                settings[field] = value.lower() == "true"
-            elif base_field in ("title", "message", "button", "url", "details"):
-                limits = {"title": 200, "message": 3000, "button": 80, "url": 512, "details": 3000}
-                if not (0 if base_field in ("message", "details") and field.startswith(("queue_", "priority_")) else 1) <= len(value) <= limits[base_field]:
-                    raise ValueError()
-                if base_field == "url" and not re.fullmatch(r"https://[^\s]+", value):
-                    raise ValueError()
-                settings[field] = value
-            else:
-                raise ValueError()
-            save(settings)
+            edit_setting(field, value)
         except (OSError, ValueError):
             await interaction.response.send_message("Invalid setting or unable to save.", ephemeral=True)
             return
@@ -347,12 +424,11 @@ def register(bot):
     async def reset(interaction: discord.Interaction, field: str):
         if not await check(interaction):
             return
-        if field not in DEFAULTS:
-            await interaction.response.send_message("Unknown setting.", ephemeral=True)
+        try:
+            reset_setting(field)
+        except (OSError, ValueError):
+            await interaction.response.send_message("Unknown setting or unable to save.", ephemeral=True)
             return
-        settings = load()
-        settings[field] = DEFAULTS[field]
-        save(settings)
         await interaction.response.send_message("Reset.", ephemeral=True)
 
     @group.command(name="test", description="Test a trigger without sending a public reply")
