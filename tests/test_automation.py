@@ -24,3 +24,15 @@ class AutoResponseTests(unittest.TestCase):
         self.assertFalse(autoresponse.matches("free games are back", []))
         self.assertFalse(autoresponse.matches("is garlic down", [], False))
         self.assertTrue(autoresponse.matches("is garlic down", ["is garlic down"], False))
+
+    def test_save_processing_questions(self):
+        for text in ("bro why is the resigne and encrypt down",
+                     "Does adding saves work without priority?",
+                     "is resigning offline", "why is encryption not working",
+                     "can i decrypt without paying", "save garage is down"):
+            with self.subTest(text=text):
+                self.assertTrue(autoresponse.matches(text, []))
+        for text in ("if any one can sign here", "man its down",
+                     "my internet is down", "priority mail without paying"):
+            with self.subTest(text=text):
+                self.assertFalse(autoresponse.matches(text, []))
