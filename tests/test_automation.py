@@ -50,6 +50,36 @@ class AutoResponseTests(unittest.TestCase):
         self.assertIsNone(autoresponse.match_key("free", [], False))
 
 
+class BusyChatTests(unittest.TestCase):
+    def test_chat_examples(self):
+        defaults = autoresponse.DEFAULTS
+        for message, expected in (
+            ("It's back up now", None),
+            ("Garlic is on fire rn", None),
+            ("for everyone asking when will free be back ask those messages in another channel", None),
+            ("BRING BACK GTA6 GARLICSAVE FREE QUEUE", None),
+            ("Open the queue for 1 minute", None),
+            ("how do i buy the que bypass??", "priority"),
+            ("Been encrypting for 10 mins and I have priority what's going on", "service"),
+            ("where do I pay ion see it", None),
+            ("i think its back", None),
+        ):
+            with self.subTest(message=message):
+                self.assertEqual(autoresponse.match_key(message, defaults["triggers"]), expected)
+
+    def test_followup_requires_context(self):
+        self.assertIsNone(autoresponse.followup_intent("where do i pay ion see it", None))
+        self.assertEqual(autoresponse.followup_intent("where do i pay ion see it", "free"), "priority")
+        self.assertEqual(autoresponse.followup_intent("is there a chance it gets fixed tmr or today?", "service"), "service")
+
+    def test_channel_filters(self):
+        message = SimpleNamespace(channel=SimpleNamespace(id=123, parent_id=456))
+        settings = dict(autoresponse.DEFAULTS, allowed_channels=[456], excluded_channels=[])
+        self.assertTrue(autoresponse.channel_allowed(message, settings))
+        settings["excluded_channels"] = [123]
+        self.assertFalse(autoresponse.channel_allowed(message, settings))
+
+
 class EditorAccessTests(unittest.TestCase):
     def test_owner_and_delegated_access(self):
         owner = 123456789012345678
