@@ -28,13 +28,16 @@ ACTION_STYLE = {
 NEAR_MISS_WORDS = ("violation", "flag", "rude", "hostile", "borderline", "considered", "close")
 JSON_OBJECT_RE = re.compile(r'\{[^{}]*"flag"[^{}]*\}')
 PRIORITY_BEGGING_RES = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
-    r"\b(?:give|gift|buy|donate)\s+(?:me|us)\s+(?:free\s+)?prio(?:rity)?\b",
+    r"^\s*free\s+prio(?:rity)?\s*[.!?🙏]*$",
+    r"\b(?:give|gift|buy|donate|slide)\s+(?:me|us)\s+(?:a\s+)?(?:free\s+)?prio(?:rity)?(?:\s+key)?\b",
+    r"\bhook\s+(?:me|us)\s+up\s+with\s+(?:a\s+)?(?:free\s+)?prio(?:rity)?(?:\s+key)?\b",
     r"\b(?:can|could)\s+(?:i|u|someone|somebody|anyone|anybody)\s+(?:get|have|receive)\s+(?:some\s+)?free\s+prio(?:rity)?\b",
     r"\b(?:can|could)\s+(?:i|u|someone|somebody|anyone|anybody)\s+(?:get|have|receive)\s+(?:some\s+)?prio(?:rity)?\s+for\s+free\b",
-    r"\bfree\s+prio(?:rity)?\s+(?:please|pls|plz)\b",
-    r"\b(?:please|pls|plz)\s+(?:give\s+me\s+|get\s+me\s+)?free\s+prio(?:rity)?\b",
+    r"\bfree\s+prio(?:rity)?\s+(?:please|pls|plz|🙏)",
+    r"\b(?:please|pls|plz)\s+(?:can\s+)?(?:give\s+me\s+|get\s+me\s+)?free\s+prio(?:rity)?\b",
     r"\bprio(?:rity)?\s+for\s+free\s+(?:please|pls|plz)\b",
     r"\bi\s+(?:want|need)\s+free\s+prio(?:rity)?\b",
+    r"\bi\s+(?:only\s+)?(?:want|need)\s+(?:a\s+)?prio(?:rity)?\s+key\b",
 ))
 
 
@@ -46,6 +49,11 @@ FREE_QUEUE_BEGGING_RES = tuple(re.compile(pattern, re.IGNORECASE) for pattern in
     r"\b(?:let|allow)\s+(?:me|us)\s+(?:use|have)\s+(?:the\s+)?free\s+queue\s+again\b",
     r"\b(?:give|bring)\s+us\s+(?:the\s+)?free\s+queue\s+back\b",
     r"\bwe\s+(?:want|need)\s+(?:the\s+)?free\s+queue\s+back\b",
+    r"\b(?:give|gift|slide|send)\s+(?:me|us)\s+(?:the\s+)?free\s+queue\b",
+    r"\b(?:can|could)\s+(?:i|u)\s+(?:get|have)\s+(?:the\s+)?free\s+queue\b",
+    r"\b(?:please|pls|plz)\s+(?:can\s+)?(?:have\s+|get\s+)?free\s+queue\b",
+    r"\bfree\s+queue\s+(?:please|pls|plz|🙏)",
+    r"\bi\s+(?:want|need)\s+(?:the\s+)?free\s+queue\b",
 ))
 
 

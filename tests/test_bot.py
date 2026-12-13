@@ -68,6 +68,9 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             "please give me priority",
             "can someone buy me priority",
             "could somebody gift us free prio",
+            "free priority",
+            "Please can free priority??",
+            "I only need a prio key. Hook me up please",
         )
         for text in priority_matches:
             with self.subTest(priority=text):
@@ -91,6 +94,12 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             "could you guys bring back free queue",
             "let us use the free queue again",
             "we want free queue back",
+            "Please free queue",
+            "Can I have free queue",
+            "Please can free queue??",
+            "give me free queue",
+            "Slide free queue 🙏",
+            "I NEED the free queue",
         )
         for text in queue_matches:
             with self.subTest(queue=text):
@@ -110,6 +119,7 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         cases = (
             ("free priority please", "mute_1h", "Begging for free Priority", "1 hour"),
             ("please reopen the free queue", "mute_30m", "Begging to reopen the free queue", "30 minutes"),
+            ("Please free queue", "mute_30m", "Begging to reopen the free queue", "30 minutes"),
         )
         for text, action, reason, label in cases:
             with self.subTest(action=action):
