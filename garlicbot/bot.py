@@ -54,11 +54,15 @@ def run_in_background(coroutine) -> asyncio.Task:
 # Support commands ----------------------------------------------------------
 
 @bot.tree.command(name="priority", description="Get the GarlicSaves Priority link")
+@app_commands.allowed_installs(guilds=True, users=True)
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 async def priority_command(interaction: discord.Interaction):
     await interaction.response.send_message(view=support.priority_card(), allowed_mentions=discord.AllowedMentions.none())
 
 
 @bot.tree.command(name="queue", description="Check the GarlicSaves queue and server status")
+@app_commands.allowed_installs(guilds=True, users=True)
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 async def queue_command(interaction: discord.Interaction):
     await interaction.response.defer(thinking=True)
     await interaction.followup.send(view=status_card(await fetch_status()),
@@ -72,9 +76,10 @@ async def setup_hook():
     bot.add_view(tickets.TicketControls())
     if bot.tree.get_commands():
         try:
-            await bot.tree.sync()
+            synced = await bot.tree.sync()
+            log.info("Synced slash commands: %s", ", ".join(command.name for command in synced))
         except discord.HTTPException as exc:
-            log.warning("Could not sync iOS diagnostic commands (HTTP %s)", exc.status)
+            log.warning("Could not sync slash commands (HTTP %s)", exc.status)
 
 
 @bot.event
