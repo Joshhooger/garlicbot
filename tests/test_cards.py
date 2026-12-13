@@ -162,7 +162,7 @@ class CannedAnswerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_each_canned_answer_is_a_card(self):
         cases = {
-            "how do i get priority?": "👑 GarlicSaves Priority",
+            "how do i get priority?": "GarlicSaves Priority",
             "is garlicsaves down?": "[GarlicSaves](https://garlicsaves.com) is online",
             "my ppr is stuck in the queue": "Delayed PPR",
             "it says invalid api": "Outdated GarlicTransfer",
