@@ -23,19 +23,19 @@ DEFAULTS = {
                  "garlic is down", "garlic down", "garlicsaves is down", "garlicsaves down",
                  "garlic isn't working", "garlicsaves isn't working", "free alternative",
                  "another way to decrypt saves"],
-    "title": "Free Queue Temporarily Suspended",
-    "message": "Free processing is unavailable until further notice.",
-    "color": "#ED4245",
+    "title": "GarlicSaves - Queue Notice",
+    "message": "Suspended until further notice",
+    "color": "#E67E22",
     "button": "Get Priority",
     "url": config.PRIORITY_URL,
     "cooldown": 30,
     "context_matching": True,
-    "variant2_title": "⚠️ Free Access Unavailable",
-    "variant2_message": "The free queue is suspended until further notice. You can still process saves with Priority.",
-    "variant2_color": "#ED4245",
-    "variant2_button": "Continue with Priority",
+    "variant2_title": "GarlicSaves - Queue Notice",
+    "variant2_message": "Suspended until further notice",
+    "variant2_color": "#E67E22",
+    "variant2_button": "Get Priority",
     "variant2_url": config.PRIORITY_URL,
-    "variant2_enabled": True,
+    "variant2_enabled": False,
 }
 _last: dict[tuple[int, int, str], float] = {}
 _next_variant = 1
@@ -45,6 +45,27 @@ def load():
     try:
         data = json.loads(FILE.read_text(encoding="utf-8"))
         if isinstance(data, dict):
+            # Upgrade untouched legacy card defaults without replacing owner edits.
+            legacy = {
+                "title": ("GarlicSaves Priority 👑", "Free Queue Temporarily Suspended"),
+                "message": ("Free processing is unavailable until further notice.",
+                            "Free save processing is unavailable until further notice.\n\n"
+                            "Priority processing remains operational.",
+                            "The free queue is currently suspended until further notice.\n\n"
+                            "Priority users can continue processing saves through GarlicSaves.\n\n"
+                            "Priority does not fix network or save errors."),
+                "color": ("#ED4245", "#D4AF37"),
+                "variant2_title": ("⚠️ Free Access Unavailable",),
+                "variant2_message": ("The free queue is suspended until further notice. "
+                                     "You can still process saves with Priority.",),
+                "variant2_color": ("#ED4245",),
+                "variant2_button": ("Continue with Priority",),
+            }
+            if data.get("layout_version") != 2:
+                for key, old_values in legacy.items():
+                    if data.get(key) in old_values:
+                        data[key] = DEFAULTS[key]
+                data["layout_version"] = 2
             return {**DEFAULTS, **data}
     except (OSError, ValueError):
         pass
@@ -102,11 +123,12 @@ def response_card(settings, variant=1, stats=None):
     stats = stats or {}
     count = stats.get("priority_queued")
     priority = str(count) if type(count) is int and count >= 0 else "Unknown"
-    queue = f"🔴 **Free:** Suspended · ⭐ **Priority:** {priority}"
     message = settings[prefix + "message"].replace("\n\n", "\n")
-    return card(settings[prefix + "title"], queue + "\n" + message,
+    waiting = f"{priority} waiting" if priority != "Unknown" else "count unavailable"
+    queue = f"🔴 **Free:** {message}\n⭐ **Priority:** Available · {waiting}"
+    return card(settings[prefix + "title"], queue,
                 color=int(settings[prefix + "color"][1:], 16),
-                links=[Link(settings[prefix + "button"], settings[prefix + "url"], "⚡" if variant == 1 else None)])
+                links=[Link(settings[prefix + "button"], settings[prefix + "url"], "⚡")])
 
 
 def next_response(settings, stats):
