@@ -185,6 +185,17 @@ class CannedAnswerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("HTTP 503", view_text(view))
         self.assertNotIn("https://garlicsaves.com/donate/priority", view_links(view))
 
+    async def test_separate_questions_and_duplicate_cooldown(self):
+        with patch.object(autoresponse, "fetch_status", AsyncMock(return_value=StatusResult(
+                True, 0.2, 200, dict(ONLINE, free_queue_closed=True)))) as fetch:
+            first = await self.ask("is garlic down")
+            second = await self.ask("when is free going to be back up")
+            duplicate = await self.ask("when is free coming back")
+        for message in (first, second):
+            self.assertIn("suspended until further notice", view_text(sent_view(message.reply)))
+        duplicate.reply.assert_not_awaited()
+        self.assertEqual(fetch.await_count, 2)
+
     async def test_latest_release_needs_a_mention(self):
         message = await self.ask("<@222> where do i download the latest garlictransfer?", mention=True)
         self.assertIn("https://github.com/earthonion/GarlicTransfer/releases/latest",
