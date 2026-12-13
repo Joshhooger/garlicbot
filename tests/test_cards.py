@@ -1,0 +1,208 @@
+"""Components V2 cards and the canned answers."""
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import discord
+
+from fakes import bot_user, sent_view
+from fakes import message as fake_message
+from garlicbot import bot as garlicbot
+from garlicbot import chat, playstation_errors, support
+from garlicbot.status import StatusResult, assessment, status_card
+from garlicbot.ui import (
+    SEP,
+    TEXT_LIMIT,
+    Colors,
+    Link,
+    card,
+    message_text,
+    view_color,
+    view_links,
+    view_text,
+)
+
+ONLINE = {
+    "free_queued": 42, "priority_queued": 3, "workers_online": 30, "online_now": 1200,
+    "stats": {"save_submissions_per_min": 12, "ppr_submissions_per_min": 40, "spm": 11},
+}
+
+
+class CardTests(unittest.TestCase):
+    def test_card_layout(self):
+        view = card("Title", "First", SEP, SEP, "Second", None, "", color=Colors.OK,
+                    footer="Footer", links=[Link("Site", "https://garlicsaves.com", "🧄")])
+        self.assertEqual(view_text(view), "### Title\nFirst\nSecond\n-# Footer")
+        self.assertEqual(view_color(view), Colors.OK)
+        self.assertEqual(view_links(view), ["https://garlicsaves.com"])
+        container = view.children[0]
+        separators = [item for item in container.children if isinstance(item, discord.ui.Separator)]
+        self.assertEqual(len(separators), 2)  # one doubled SEP collapsed + the hidden footer gap
+        self.assertIsNone(view.timeout)
+        payload = view.to_components()
+        self.assertEqual(payload[0]["type"], 17)  # container
+
+    def test_long_cards_are_trimmed_to_discord_limit(self):
+        view = card("Title", "a" * 3000, "b" * 3000, footer="kept")
+        text = view_text(view)
+        self.assertLessEqual(len(text.replace("\n", "")), TEXT_LIMIT)
+        self.assertIn("…", text)
+        self.assertTrue(text.endswith("-# kept"))
+
+    def test_thumbnail_goes_in_a_section(self):
+        view = card("Welcome", "Hi", thumbnail="https://cdn.discordapp.com/avatar.png")
+        self.assertIsInstance(view.children[0].children[0], discord.ui.Section)
+
+    def test_message_text_reads_embeds_and_v2(self):
+        received = SimpleNamespace(
+            content="", embeds=[discord.Embed(title="🗑️ Deleted").add_field(name="Reason", value="spam")],
+            components=[SimpleNamespace(children=[SimpleNamespace(content="### 🔇 Muted 5m", children=[])])],
+        )
+        self.assertEqual(message_text(received), "🗑️ Deleted | spam\n### 🔇 Muted 5m")
+
+
+class StatusTests(unittest.TestCase):
+    def test_online(self):
+        view = status_card(StatusResult(True, 0.31, 200, ONLINE))
+        text = view_text(view)
+        self.assertIn("GarlicSaves is online", text)
+        self.assertIn("**Free queue:** 42/500", text)
+        self.assertIn("**Workers online:** 30", text)
+        self.assertIn("Free jobs are processing", text)
+        self.assertEqual(view_color(view), Colors.OK)
+        self.assertIn("https://garlicsaves.com/donate/priority", view_links(view))
+
+    def test_busy_and_closed_queue(self):
+        stats = dict(ONLINE, free_queued=510, free_queue_closed=True)
+        view = status_card(StatusResult(True, 0.5, 200, stats))
+        self.assertIn("510/500 (closed)", view_text(view))
+        self.assertIn("closed the free queue", view_text(view))
+        self.assertEqual(view_color(view), Colors.WARN)
+        self.assertIn("very high", assessment(dict(ONLINE, free_queued=150)))
+        self.assertIn("No volunteer workers", assessment(dict(ONLINE, workers_online=0)))
+
+    def test_ppr_delay_explains_the_queue(self):
+        text = view_text(status_card(StatusResult(True, 0.2, 200, ONLINE), ppr_delay=True))
+        self.assertIn("Delayed PPR is usually queue congestion", text)
+        self.assertIn("30 workers serving 1200 users", text)
+
+    def test_http_error_and_unreachable(self):
+        self.assertIn("HTTP 503", view_text(status_card(StatusResult(False, 1.0, 503))))
+        view = status_card(StatusResult(False, 15.0))
+        self.assertIn("unreachable", view_text(view))
+        self.assertEqual(view_color(view), Colors.ERROR)
+
+    def test_bad_numbers_do_not_crash(self):
+        stats = {"free_queued": "lots", "workers_online": None, "stats": "nope"}
+        self.assertIn("**Free queue:** 0/500", view_text(status_card(StatusResult(True, 0.1, 200, stats))))
+
+
+class PlayStationErrorTests(unittest.TestCase):
+    def test_queue_backed_up(self):
+        view = playstation_errors.error_card("nw-102254-4")
+        self.assertIn("GarlicSaves is backed up", view_text(view))
+        self.assertIn("https://garlicsaves.com/donate/priority", view_links(view))
+
+    def test_network_codes(self):
+        view = playstation_errors.error_card("NW-102264-1")
+        self.assertIn("Network connection issue", view_text(view))
+        self.assertIn("**Private networks**", view_text(view))
+        self.assertIn("q=NW-102264-1", view_links(view)[0])
+
+    def test_without_database_links_to_garlicsaves(self):
+        with patch.object(playstation_errors, "_database", lambda: ()):
+            view = playstation_errors.error_card("CE-34878-0")
+        self.assertIn("Not in the local list", view_text(view))
+        self.assertEqual(view_links(view),
+                         ["https://garlicsaves.com/tools/error-lookup?q=CE-34878-0&platform=all"])
+
+    def test_lookup_order(self):
+        rows = (
+            {"code": "CE-30001-4", "desc": "exact"},
+            {"code": "CE-30001-40", "desc": "prefix"},
+            {"code": "XX", "desc": "mentions ce-30001-4 inside"},
+        )
+        with patch.object(playstation_errors, "_database", lambda: rows):
+            self.assertEqual([row["desc"] for row in playstation_errors.lookup("CE-30001-4")],
+                             ["exact", "prefix", "mentions ce-30001-4 inside"])
+
+    def test_find_code(self):
+        self.assertEqual(playstation_errors.find_code("got CE-108255-1 again"), "CE-108255-1")
+        self.assertEqual(playstation_errors.find_code("0x80020001!"), "0x80020001")
+        self.assertIsNone(playstation_errors.find_code("open sce_sys please"))
+
+
+class CannedAnswerTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.user = bot_user()
+        for target, name, value in (
+            (garlicbot.tickets, "close_from_message", AsyncMock(return_value=False)),
+            (garlicbot.tickets, "follow_ticket", AsyncMock(return_value=False)),
+            (garlicbot.tickets, "open_ticket", AsyncMock(return_value=False)),
+            (garlicbot, "_mention_cooldowns", {}),
+            (garlicbot, "fetch_status", AsyncMock(return_value=StatusResult(True, 0.2, 200, ONLINE))),
+            (chat, "reply", AsyncMock()),
+        ):
+            replacement = patch.object(target, name, value)
+            replacement.start()
+            self.addCleanup(replacement.stop)
+        replacement = patch.object(garlicbot.bot._connection, "user", self.user)
+        replacement.start()
+        self.addCleanup(replacement.stop)
+
+    async def ask(self, text, mention=False):
+        message = fake_message(text, user=self.user, mention=mention)
+        with patch("garlicbot.moderation.check", AsyncMock(return_value={"flag": False})):
+            await garlicbot.on_message(message)
+        return message
+
+    async def test_each_canned_answer_is_a_card(self):
+        cases = {
+            "how do i get priority?": "Priority Queue",
+            "is garlicsaves down?": "GarlicSaves is online",
+            "my ppr is stuck in the queue": "Delayed PPR",
+            "it says invalid api": "Outdated GarlicTransfer",
+            "ps5 not found after update": "Windows network setup",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                message = await self.ask(text)
+                self.assertIn(expected, view_text(sent_view(message.reply)))
+                self.assertEqual(message.reply.await_args.kwargs["allowed_mentions"].to_dict(), {"parse": []})
+
+    async def test_latest_release_needs_a_mention(self):
+        message = await self.ask("<@222> where do i download the latest garlictransfer?", mention=True)
+        self.assertIn("https://github.com/earthonion/GarlicTransfer/releases/latest",
+                      view_links(sent_view(message.reply)))
+        self.assertFalse(support.latest_release_requested("what firmware is the latest"))
+
+    async def test_mention_cooldown_is_silent(self):
+        await self.ask("<@222> hello there", mention=True)
+        await self.ask("<@222> hello again", mention=True)
+        self.assertEqual(chat.reply.call_count, 1)
+
+
+class ChatTests(unittest.IsolatedAsyncioTestCase):
+    async def test_no_ai_answer_gets_a_card(self):
+        message = fake_message("help me", user=bot_user())
+        with patch("garlicbot.ai.claude_call", AsyncMock(return_value=None)), \
+                patch("garlicbot.knowledge.knowledge", lambda: ""), \
+                patch("garlicbot.knowledge.source_context", lambda: ""):
+            await chat.reply(message, "help me", bot_user())
+        self.assertIn("can't answer right now", view_text(sent_view(message.reply)))
+
+    async def test_answer_is_plain_text_without_leaked_markup(self):
+        message = fake_message("hi", user=bot_user())
+        with patch("garlicbot.ai.claude_call", AsyncMock(return_value="<result>Use the installer.</result>")), \
+                patch("garlicbot.knowledge.knowledge", lambda: ""):
+            await chat.reply(message, "hi", bot_user())
+        message.reply.assert_awaited_once_with("Use the installer.")
+
+    def test_chunks(self):
+        chunks = list(chat.message_chunks("word " * 1000, limit=100))
+        self.assertTrue(all(len(chunk) <= 100 for chunk in chunks))
+        self.assertEqual(" ".join(chunks).split(), ["word"] * 1000)
+
+
+if __name__ == "__main__":
+    unittest.main()

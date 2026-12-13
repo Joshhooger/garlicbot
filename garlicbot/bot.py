@@ -1,0 +1,290 @@
+"""The Discord client and the message router.
+
+on_message checks, in order: modded-outfits posts, ticket commands, iOS
+diagnostic codes, ticket replies, new tickets, canned support answers,
+@mentions (error codes or AI chat), then silent moderation. The first handler
+that answers ends the routing.
+"""
+from __future__ import annotations
+
+import asyncio
+import random
+import sys
+import time
+import traceback
+
+import discord
+from discord import app_commands
+from discord.ext import commands, tasks
+
+from . import chat, config, moderation, playstation_errors, support, tickets
+from .config import log
+from .gt_discord import handle_gt_mention, register_gt_diagnostics
+from .members import has_roles, is_staff
+from .status import fetch_status, status_card
+from .ui import Colors, Link, card, reply_card, send_card
+
+intents = discord.Intents.default()
+intents.message_content = True
+intents.members = True
+
+bot = commands.Bot(command_prefix="!", intents=intents)
+gt_diagnostics = register_gt_diagnostics(bot)
+
+_mention_cooldowns: dict[int, float] = {}
+_background: set[asyncio.Task] = set()
+
+
+def run_in_background(coroutine) -> asyncio.Task:
+    """Start a task, keep a reference until it ends and log its failure."""
+    task = asyncio.create_task(coroutine)
+    _background.add(task)
+
+    def done(finished: asyncio.Task) -> None:
+        _background.discard(finished)
+        if not finished.cancelled() and finished.exception():
+            error = finished.exception()
+            log.error("background task failed: %s", error,
+                      exc_info=(type(error), error, error.__traceback__))
+
+    task.add_done_callback(done)
+    return task
+
+
+# Lifecycle ----------------------------------------------------------------
+
+@bot.event
+async def setup_hook():
+    bot.add_view(tickets.TicketControls())
+    if bot.tree.get_commands():
+        try:
+            await bot.tree.sync()
+        except discord.HTTPException as exc:
+            log.warning("Could not sync iOS diagnostic commands (HTTP %s)", exc.status)
+
+
+@bot.event
+async def on_ready():
+    log.info("logged in as %s (id %s)", bot.user, bot.user.id)
+    if not stale_ticket_cleanup.is_running():
+        stale_ticket_cleanup.start()
+
+
+@bot.event
+async def on_error(event: str, *args, **kwargs):
+    log.error("unhandled error in %s:\n%s", event, "".join(traceback.format_exception(*sys.exc_info())))
+
+
+@bot.tree.error
+async def on_app_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
+    log.error("slash command %s failed: %s", getattr(interaction.command, "name", "?"), error,
+              exc_info=(type(error), error, error.__traceback__))
+    view = card("Something went wrong", "The command failed. The error was logged for the bot owner.",
+                color=Colors.ERROR)
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(view=view, ephemeral=True)
+        else:
+            await interaction.response.send_message(view=view, ephemeral=True)
+    except discord.HTTPException:
+        pass
+
+
+@tasks.loop(hours=1)
+async def stale_ticket_cleanup():
+    try:
+        await tickets.purge_stale_tickets(bot.guilds)
+    except Exception:  # noqa: BLE001 - the loop must survive any failure
+        log.exception("stale ticket cleanup failed")
+
+
+@stale_ticket_cleanup.before_loop
+async def before_stale_ticket_cleanup():
+    await bot.wait_until_ready()
+
+
+def _channel_ref(guild, name: str) -> str:
+    channel = discord.utils.get(getattr(guild, "text_channels", []), name=name)
+    return channel.mention if channel else f"#{name}"
+
+
+@bot.event
+async def on_member_join(member: discord.Member):
+    try:
+        channel = bot.get_channel(config.WELCOME_CHANNEL_ID) or await bot.fetch_channel(config.WELCOME_CHANNEL_ID)
+        view = card(
+            "Welcome to GarlicSaves!",
+            f"Hey {member.mention}, you're member **#{member.guild.member_count:,}**.",
+            f"Grab the latest tools and updates in {_channel_ref(member.guild, 'announcements')}. "
+            f"Need help? Ask in {_channel_ref(member.guild, config.HELP_CHANNEL)}.",
+            color=Colors.BRAND,
+            thumbnail=member.display_avatar.url,
+            links=[Link("garlicsaves.com", config.SITE_URL, "🧄")],
+        )
+        await send_card(channel, view, allowed_mentions=discord.AllowedMentions(users=[member]))
+        log.info("welcomed %s (id %s) to the server", member.display_name, member.id)
+    except discord.HTTPException as exc:
+        log.warning("failed to welcome %s (id %s): %s", member.display_name, member.id, exc)
+
+
+# Routing ------------------------------------------------------------------
+
+async def _enforce_outfit_screenshot(message: discord.Message) -> bool:
+    """Posts in #modded-outfits need an image; others are removed with a DM."""
+    channel = message.channel
+    if getattr(channel, "parent_id", None) != config.MODDED_OUTFITS_CHANNEL_ID or message.id != channel.id:
+        return False
+    if any((attachment.content_type or "").startswith("image/")
+           or attachment.filename.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif"))
+           for attachment in message.attachments):
+        return False
+    try:
+        await message.author.send(view=card(
+            "Screenshot required",
+            "Your modded-outfits post was removed because a screenshot is required. "
+            "Please create the post again with an image attached.",
+            color=Colors.WARN,
+        ))
+    except discord.HTTPException:
+        pass
+    try:
+        await channel.delete()
+    except discord.HTTPException as exc:
+        log.warning("could not remove modded-outfits post %s: %s", channel.id, exc)
+    return True
+
+
+async def _canned_answer(message: discord.Message, text: str) -> bool:
+    if support.PRIORITY_QUESTION_RE.search(text):
+        await reply_card(message, support.priority_card())
+    elif support.STATUS_QUESTION_RE.search(text):
+        await reply_card(message, status_card(await fetch_status()))
+    elif support.PPR_DELAY_RE.search(text):
+        await reply_card(message, status_card(await fetch_status(), ppr_delay=True))
+    elif support.INVALID_API_RE.search(text):
+        await reply_card(message, support.invalid_api_card())
+    elif support.NETWORK_SETUP_RE.search(text):
+        await reply_card(message, support.network_setup_card())
+    else:
+        return False
+    return True
+
+
+def _bot_role_id(guild) -> int | None:
+    me = getattr(guild, "me", None)
+    for role in getattr(me, "roles", None) or []:
+        if role.managed and role.name.lower() == "garlicbot":
+            return role.id
+    return None
+
+
+def _addressed_to_bot(message: discord.Message, role_id: int | None) -> bool:
+    if bot.user in message.mentions:
+        return True
+    if role_id and role_id in [role.id for role in message.role_mentions]:
+        return True
+    reference = message.reference
+    resolved = getattr(reference, "resolved", None) if reference else None
+    return bool(resolved and getattr(getattr(resolved, "author", None), "id", None) == bot.user.id)
+
+
+async def _find_error_code(message: discord.Message, text: str) -> str | None:
+    """A code in the message, in the message it replies to, or just above it."""
+    code = playstation_errors.find_code(text)
+    if code:
+        return code
+    resolved = getattr(message.reference, "resolved", None) if message.reference else None
+    code = playstation_errors.find_code(getattr(resolved, "content", "") or "")
+    if code:
+        return code
+    if any(word in text.lower() for word in ("error", "code", "what is", "what's")):
+        try:
+            async for previous in message.channel.history(limit=5, before=message):
+                if not previous.author.bot and previous.content:
+                    code = playstation_errors.find_code(previous.content)
+                    if code:
+                        return code
+        except discord.HTTPException:
+            pass
+    return None
+
+
+async def _answer_mention(message: discord.Message, text: str) -> bool:
+    role_id = _bot_role_id(message.guild)
+    if not _addressed_to_bot(message, role_id):
+        return False
+    clean = text.replace(f"<@{bot.user.id}>", "")
+    if role_id:
+        clean = clean.replace(f"<@&{role_id}>", "")
+    clean = clean.strip()
+    if not clean:
+        return True
+    is_modlog = message.channel.name == config.LOG_CHANNEL_NAME
+    if not is_modlog:
+        now = time.time()
+        if now - _mention_cooldowns.get(message.author.id, 0) < config.MENTION_COOLDOWN:
+            return True
+        _mention_cooldowns[message.author.id] = now
+    if support.latest_release_requested(clean):
+        await reply_card(message, support.latest_release_card())
+        return True
+    code = await _find_error_code(message, clean)
+    if code:
+        run_in_background(reply_card(message, playstation_errors.error_card(code)))
+        log.info("  error lookup for %s in #%s", code, message.channel.name)
+    else:
+        run_in_background(chat.reply(message, clean, bot.user, is_modlog=is_modlog))
+    return True
+
+
+async def _moderate(message: discord.Message, text: str) -> None:
+    member = message.author
+    if has_roles(member) or is_staff(member) or len(text) < 3 or text.startswith("!"):
+        return
+    log.info("checking [#%s] %s: %s", message.channel.name, member.display_name, text[:100])
+    verdict = await moderation.check(text)
+    thinking = verdict.get("_thinking", "")
+    log_channel = moderation.find_log_channel(message.guild)
+
+    if not verdict.get("flag"):
+        if thinking and moderation.is_near_miss(thinking):
+            await moderation.post_mod_log(
+                log_channel, moderation.near_miss_card(member, moderation.channel_label(message.channel), text, thinking))
+        if chat.react_ready(text, config.REACT_CHANCE, random.random()):
+            run_in_background(chat.maybe_react(message, text))
+        return
+
+    reason = str(verdict.get("reason") or "rule violation")
+    log.info("  FLAG in #%s by %s: %s | action=%s | msg: %s", message.channel.name,
+             member.display_name, reason, verdict.get("action", "delete"), text[:120])
+    outcome = await moderation.apply(message, verdict)
+    await moderation.post_mod_log(log_channel, moderation.mod_log_card(
+        outcome.action, member, moderation.channel_label(message.channel), reason, text, thinking,
+        outcome.problems))
+
+
+@bot.event
+async def on_message(message: discord.Message):
+    if message.author.bot or not message.guild:
+        return
+    if await _enforce_outfit_screenshot(message):
+        return
+    if not message.content:
+        return
+    text = message.content
+
+    if await tickets.close_from_message(message):
+        return
+    if await handle_gt_mention(message, bot.user, gt_diagnostics):
+        return
+    if await tickets.follow_ticket(message):
+        return
+    if await tickets.open_ticket(message):
+        return
+
+    log.info("msg in #%s from %s: %s", message.channel.name, message.author.display_name, text[:80])
+    if await _canned_answer(message, text):
+        return
+    if await _answer_mention(message, text):
+        return
+    await _moderate(message, text)

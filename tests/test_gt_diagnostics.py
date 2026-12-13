@@ -3,9 +3,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from gt_diagnostics import CatalogueError, DiagnosticStore, validate_catalogue
+from garlicbot.gt_diagnostics import CatalogueError, DiagnosticStore, validate_catalogue
 
 ROOT = Path(__file__).resolve().parents[1]
+CATALOGUE = ROOT / "data" / "gt_error_codes.json"
 
 
 class DiagnosticTests(unittest.TestCase):
@@ -13,7 +14,7 @@ class DiagnosticTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / "edits.json"
-        self.store = DiagnosticStore(ROOT / "gt_error_codes.json", self.path)
+        self.store = DiagnosticStore(CATALOGUE, self.path)
 
     def test_all_14_codes_resolve(self):
         codes = self.store.list_codes()
@@ -34,7 +35,7 @@ class DiagnosticTests(unittest.TestCase):
     def test_edit_persists_and_reset(self):
         original = self.store.get("GT-AUTH-001")
         self.store.edit("gt-auth-001", "recovery", "New, validated guidance")
-        reloaded = DiagnosticStore(ROOT / "gt_error_codes.json", self.path)
+        reloaded = DiagnosticStore(CATALOGUE, self.path)
         self.assertEqual(reloaded.get("GT-AUTH-001")["recovery"], "New, validated guidance")
         self.assertEqual(reloaded.get("GT-AUTH-001")["severity"], original["severity"])
         reloaded.reset("GT-AUTH-001")
@@ -57,7 +58,7 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(self.store.get("GT-AUTH-001"), original)
 
     def test_reject_duplicate_catalogue_codes(self):
-        payload = json.loads((ROOT / "gt_error_codes.json").read_text())
+        payload = json.loads(CATALOGUE.read_text())
         payload["entries"].append(dict(payload["entries"][0]))
         with self.assertRaises(CatalogueError):
             validate_catalogue(payload)
@@ -65,8 +66,8 @@ class DiagnosticTests(unittest.TestCase):
     def test_malformed_startup_overrides_fall_back_and_can_be_repaired(self):
         original = self.store.get("GT-AUTH-001")
         self.path.write_bytes(b"\xff invalid JSON")
-        with self.assertLogs("gt_diagnostics", level="WARNING"):
-            restarted = DiagnosticStore(ROOT / "gt_error_codes.json", self.path)
+        with self.assertLogs("garlicbot.gt_diagnostics", level="WARNING"):
+            restarted = DiagnosticStore(CATALOGUE, self.path)
         self.assertEqual(restarted.get("GT-AUTH-001"), original)
         self.assertEqual(self.path.read_bytes(), b"\xff invalid JSON")
         restarted.edit("GT-AUTH-001", "title", "Repaired guidance")
