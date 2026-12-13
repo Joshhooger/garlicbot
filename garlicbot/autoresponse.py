@@ -41,6 +41,26 @@ DEFAULTS = {
     "reopening_color": "#5865F2",
     "reopening_button": "Get Priority",
     "reopening_url": config.PRIORITY_URL,
+    "service_triggers": [],
+    "priority_triggers": [],
+    "priority_title": "👑 GarlicSaves Priority",
+    "priority_message": "Get access to the Priority queue for faster save processing.",
+    "priority_details": "⚡ **Faster queue access**\n⭐ **Dedicated Priority queue**\n❤️ **Support GarlicSaves**",
+    "priority_color": "#D4AF37",
+    "priority_button": "Get Priority",
+    "priority_url": config.PRIORITY_URL,
+    "queue_title": f"[GarlicSaves]({config.SITE_URL}) is online",
+    "queue_message": "",
+    "queue_color": "#57F287",
+    "queue_button": "Live stats",
+    "queue_url": config.STATUS_URL,
+    "queue_priority_button": "Get Priority",
+    "queue_priority_url": config.PRIORITY_URL,
+    "queue_outage_title": f"[GarlicSaves]({config.SITE_URL}) may be having issues",
+    "queue_unreachable_title": f"[GarlicSaves]({config.SITE_URL}) is unreachable",
+    "queue_outage_message": "",
+    "queue_outage_color": "#FEE75C",
+    "queue_unreachable_color": "#ED4245",
     "reopening_triggers": ["when is free going to be back", "when will free reopen", "any eta for the free queue"],
 }
 _last: dict[tuple[int, int, str], float] = {}
@@ -103,8 +123,11 @@ def normalize(text):
     return " ".join(re.findall(r"[\w']+", text.casefold().replace("’", "'")))
 
 
-def match_key(text, triggers, context_matching=True, reopening_triggers=None):
+def match_key(text, triggers, context_matching=True, reopening_triggers=None, service_triggers=(), priority_triggers=()):
     normalized = " " + normalize(text) + " "
+    for intent, phrases in (("service", service_triggers), ("priority", priority_triggers)):
+        if any(normalize(t) and (" " + normalize(t) + " ") in normalized for t in phrases):
+            return intent
     if reopening_triggers is None:
         reopening_triggers = DEFAULTS["reopening_triggers"] if context_matching else []
     if any(normalize(t) and (" " + normalize(t) + " ") in normalized for t in reopening_triggers):
@@ -183,7 +206,8 @@ async def respond(message, text):
     settings = load()
     if not settings["enabled"]:
         return False
-    intent = match_key(text, settings["triggers"], settings["context_matching"], settings["reopening_triggers"])
+    intent = match_key(text, settings["triggers"], settings["context_matching"], settings["reopening_triggers"],
+                       settings["service_triggers"], settings["priority_triggers"])
     if intent is None:
         return False
     now = time.monotonic()
@@ -195,6 +219,13 @@ async def respond(message, text):
         for key in list(_last):
             if now - _last[key] > 3600:
                 del _last[key]
+    if intent == "priority":
+        from .support import priority_card
+
+        await reply_card(message, priority_card(), mention_author=True,
+                         allowed_mentions=discord.AllowedMentions(everyone=False, roles=False,
+                                                                  users=[message.author], replied_user=True))
+        return True
     result = await fetch_status()
     mentions = discord.AllowedMentions(everyone=False, roles=False, users=[message.author], replied_user=True)
     if result.ok and result.stats.get("free_queue_closed") is True:
@@ -226,15 +257,20 @@ def register(bot):
             return
         settings = load()
         value = value.strip()
-        base_field = field.removeprefix("variant2_").removeprefix("reopening_")
+        base_field = field.removeprefix("variant2_").removeprefix("reopening_").removeprefix("priority_").removeprefix("queue_")
+        if field in ("queue_priority_button", "queue_priority_url", "queue_outage_title", "queue_unreachable_title",
+                     "queue_outage_message", "queue_outage_color", "queue_unreachable_color"):
+            base_field = field.rsplit("_", 1)[-1]
         try:
+            if field not in DEFAULTS:
+                raise ValueError()
             if field.startswith("variant2_") and base_field not in ("title", "message", "color", "button", "url", "enabled"):
                 raise ValueError()
             if field.startswith("reopening_") and base_field not in ("title", "message", "color", "button", "url", "triggers"):
                 raise ValueError()
-            if field in ("triggers", "reopening_triggers"):
+            if field in ("triggers", "reopening_triggers", "service_triggers", "priority_triggers"):
                 phrases = list(dict.fromkeys(t.strip() for t in value.split(",") if t.strip()))
-                if not phrases or len(phrases) > 50 or any(len(t) > 120 or not normalize(t) for t in phrases):
+                if len(phrases) > 50 or any(len(t) > 120 or not normalize(t) for t in phrases):
                     raise ValueError()
                 settings[field] = phrases
             elif base_field == "color":
@@ -250,9 +286,9 @@ def register(bot):
                 if value.lower() not in ("true", "false"):
                     raise ValueError()
                 settings[field] = value.lower() == "true"
-            elif base_field in ("title", "message", "button", "url"):
-                limits = {"title": 200, "message": 3000, "button": 80, "url": 512}
-                if not 0 < len(value) <= limits[base_field]:
+            elif base_field in ("title", "message", "button", "url", "details"):
+                limits = {"title": 200, "message": 3000, "button": 80, "url": 512, "details": 3000}
+                if not (0 if base_field in ("message", "details") and field.startswith(("queue_", "priority_")) else 1) <= len(value) <= limits[base_field]:
                     raise ValueError()
                 if base_field == "url" and not re.fullmatch(r"https://[^\s]+", value):
                     raise ValueError()
@@ -267,16 +303,40 @@ def register(bot):
         await interaction.response.send_message("Saved.", ephemeral=True)
 
     @group.command(name="preview", description="Preview the saved automatic response")
-    async def preview(interaction: discord.Interaction, variant: app_commands.Range[int, 1, 3] = 1):
+    async def preview(interaction: discord.Interaction, variant: app_commands.Range[int, 1, 5] = 1):
         if await check(interaction):
-            await interaction.response.send_message(view=reopening_card(load()) if variant == 3 else response_card(load(), variant), ephemeral=True,
+            if variant == 4:
+                from .support import priority_card
+
+                view = priority_card()
+            elif variant == 5:
+                await interaction.response.defer(ephemeral=True)
+                await interaction.followup.send(view=status_card(await fetch_status()), ephemeral=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
+                return
+            else:
+                view = reopening_card(load()) if variant == 3 else response_card(load(), variant)
+            await interaction.response.send_message(view=view, ephemeral=True,
                                                     allowed_mentions=discord.AllowedMentions.none())
+
+    @group.command(name="reset", description="Reset one editable setting to its default")
+    async def reset(interaction: discord.Interaction, field: str):
+        if not await check(interaction):
+            return
+        if field not in DEFAULTS:
+            await interaction.response.send_message("Unknown setting.", ephemeral=True)
+            return
+        settings = load()
+        settings[field] = DEFAULTS[field]
+        save(settings)
+        await interaction.response.send_message("Reset.", ephemeral=True)
 
     @group.command(name="test", description="Test a trigger without sending a public reply")
     async def test(interaction: discord.Interaction, message: str):
         if await check(interaction):
             settings = load()
-            intent = match_key(message, settings["triggers"], settings["context_matching"], settings["reopening_triggers"])
+            intent = match_key(message, settings["triggers"], settings["context_matching"], settings["reopening_triggers"],
+                       settings["service_triggers"], settings["priority_triggers"])
             result = f"Trigger matched: {intent}" if settings["enabled"] and intent else "No active match."
             await interaction.response.send_message(result,
                                                     ephemeral=True)
@@ -288,6 +348,8 @@ def register(bot):
             summary = f"Enabled: {data['enabled']}\nColor: {data['color']}\nCooldown: {data['cooldown']}s\nTriggers: "
             summary += ", ".join(data["triggers"])
             summary += "\nReopening triggers: " + ", ".join(data["reopening_triggers"])
+            summary += "\nService triggers: " + ", ".join(data["service_triggers"])
+            summary += "\nPriority triggers: " + ", ".join(data["priority_triggers"])
             summary += f"\nContext matching: {data['context_matching']}\nVariant 2 enabled: {data['variant2_enabled']}"
             await interaction.response.send_message(summary[:1900], ephemeral=True,
                                                     allowed_mentions=discord.AllowedMentions.none())
