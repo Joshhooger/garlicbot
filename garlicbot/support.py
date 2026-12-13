@@ -66,7 +66,7 @@ def latest_release_requested(text: str) -> bool:
 
 def priority_card():
     return card(
-        "👑 GarlicSaves Priority",
+        "GarlicSaves Priority 👑",
         "Spend less time waiting with priority access to the GarlicSaves queue.",
         "Priority does not fix network or save errors.",
         color=0xD4AF37,
