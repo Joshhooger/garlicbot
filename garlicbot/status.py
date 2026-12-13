@@ -9,7 +9,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import aiohttp
-import discord
 
 from . import config
 from .ui import Colors, Link, card, escape, fields
@@ -127,32 +126,25 @@ def status_card(result: StatusResult, ppr_delay: bool = False):
     closed = stats.get("free_queue_closed") is True
     busy = free_queue >= 100 or workers == 0 or ppr_delay
     free_color = Colors.ERROR if closed else Colors.WARN if busy else Colors.OK
+    free_indicator = "🔴" if closed else "🟡" if busy else "🟢"
     free_state = "closed" if closed else "high demand" if busy else "open"
     free_label = f"{free_queue}/{config.FREE_QUEUE_LIMIT} ({free_state})"
 
     # Keep the three rate metrics on the same line when space allows.
     summary = fields([
-        ("Workers online", workers),
-        ("Users online", _count(stats.get("online_now"))),
+        ("Workers", workers),
+        ("Users", _count(stats.get("online_now"))),
     ], per_line=2) + "\n" + fields([
         ("Saves/min", rates.get("save_submissions_per_min", 0)),
         ("PPR/min", rates.get("ppr_submissions_per_min", 0)),
         ("Completed/min", rates.get("spm", 0)),
     ], per_line=3)
 
-    view = discord.ui.LayoutView(timeout=None)
-    view.add_item(discord.ui.TextDisplay("### GarlicSaves is online"))
-    view.add_item(discord.ui.Container(
-        discord.ui.TextDisplay(f"**Free queue:** {free_label}\n{assessment(stats, ppr_delay)}"),
-        accent_colour=free_color,
-    ))
-    view.add_item(discord.ui.Container(
-        discord.ui.TextDisplay(f"**Priority queue:** {_count(stats.get('priority_queued'))}"),
-        accent_colour=0xD4AF37,
-    ))
-    view.add_item(discord.ui.TextDisplay(summary))
-    view.add_item(discord.ui.ActionRow(*[
-        discord.ui.Button(label=link.label, url=link.url, emoji=link.emoji)
-        for link in links
-    ]))
-    return view
+    return card(
+        "GarlicSaves is online",
+        f"{free_indicator} **Free queue:** {free_label} · 🟨 **Priority queue:** {_count(stats.get('priority_queued'))}\n"
+        + summary,
+        assessment(stats, ppr_delay),
+        color=free_color,
+        links=links,
+    )
