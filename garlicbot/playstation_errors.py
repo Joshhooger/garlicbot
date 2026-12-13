@@ -1,19 +1,24 @@
 """PlayStation error codes (CE-…, NP-…, NW-…, 0x80…, SCE_…).
 
-Codes are looked up in the optional local database (error_codes.json). When it
-is missing or has no match, the card still explains where to look the code up
-instead of answering "No results".
+Codes are looked up with the same search the GarlicSaves error lookup page
+uses (/tools/api/error-search), so the bot shows the result people see on the
+site. When GarlicSaves can't be reached, the optional local database
+(error_codes.json) is used; with neither, the card links to the lookup page.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import time
 from functools import lru_cache
 from urllib.parse import urlencode
 
+import aiohttp
+
 from . import config
 from .config import log
-from .ui import SEP, Colors, Link, card, escape, numbered
+from .ui import SEP, Colors, Link, card, escape, numbered, subtext
 
 ERROR_CODE_RE = re.compile(
     r"\b([A-Z]{2}-\d{4,6}-\d)\b|"          # CE-30001-4, NP-12345-6, CE-107101-0
@@ -23,6 +28,20 @@ ERROR_CODE_RE = re.compile(
 )
 
 QUEUE_BACKED_UP = "NW-102254-4"
+SEARCH_TIMEOUT = 6
+CACHE_SECONDS = 3600
+CACHE_SIZE = 512
+MISSING_SCE = "description not found"
+_cache: dict[str, tuple[float, list[dict]]] = {}
+
+# What the PS5 shows for codes people often bring to the server.
+HINTS = {
+    "CE-112025-1": (
+        "On the PS5: *Can't find your other console.* The PS5 searched for the PC or phone running "
+        "GarlicTransfer and never reached it."
+    ),
+}
+DATA_TRANSFER_HINT = "This is a Data Transfer error: the PS5 and the device running GarlicTransfer lost each other."
 NETWORK_STEPS = [
     "On Windows, set your network to **Private**.",
     "Allow GarlicTransfer through the firewall on **Private networks**.",
@@ -36,8 +55,14 @@ def find_code(text: str) -> str | None:
     return (match.group(1) or match.group(2) or match.group(3)) if match else None
 
 
+def normalize_code(code: str) -> str:
+    """CE-…/SCE_… in capitals, hex as 0x + capitals (0x80020001 stays readable)."""
+    value = (code or "").strip().upper()
+    return "0x" + value[2:] if value.startswith("0X") else value
+
+
 def lookup_url(code: str) -> str:
-    return f"{config.ERROR_LOOKUP_URL}?{urlencode({'q': code.strip(), 'platform': 'all'})}"
+    return f"{config.ERROR_LOOKUP_URL}?{urlencode({'q': normalize_code(code), 'platform': 'all'})}"
 
 
 @lru_cache(maxsize=1)
@@ -78,10 +103,89 @@ def lookup(query: str, limit: int = 5) -> list[dict]:
     return (exact + prefix + sub)[:limit]
 
 
-def error_card(code: str):
-    """The card for one PlayStation code."""
-    normalized = code.strip().upper()
+def _clean(entry: dict) -> dict:
+    """One result with its fields as text; placeholders become empty."""
+    item = {key: str(entry.get(key) or "").strip() for key in ("code", "hex", "sce", "desc", "platform")}
+    if item["sce"].lower().startswith(MISSING_SCE):
+        item["sce"] = ""
+    return item
+
+
+def _remember(key: str, results: list[dict]) -> None:
+    if len(_cache) >= CACHE_SIZE:
+        del _cache[min(_cache, key=lambda name: _cache[name][0])]
+    _cache[key] = (time.monotonic(), results)
+
+
+async def remote_search(code: str, limit: int = 5) -> list[dict] | None:
+    """Results from GarlicSaves, [] when it has none, None when it can't be reached."""
+    key = normalize_code(code)
+    cached = _cache.get(key)
+    if cached and time.monotonic() - cached[0] < CACHE_SECONDS:
+        return cached[1]
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(config.ERROR_SEARCH_API, params={"q": key},
+                                   timeout=aiohttp.ClientTimeout(total=SEARCH_TIMEOUT)) as response:
+                if response.status != 200:
+                    log.warning("GarlicSaves error search answered HTTP %s for %s", response.status, key)
+                    return None
+                payload = await response.json(content_type=None)
+    except (asyncio.TimeoutError, aiohttp.ClientError, ValueError) as exc:
+        log.warning("GarlicSaves error search failed for %s: %s", key, exc or type(exc).__name__)
+        return None
+    rows = payload.get("results") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        log.warning("GarlicSaves error search sent an unexpected answer for %s", key)
+        return None
+    results = [_clean(row) for row in rows if isinstance(row, dict)][:limit]
+    _remember(key, results)
+    return results
+
+
+async def search(code: str) -> tuple[list[dict], str]:
+    """(results, source): source is "garlicsaves", "local" or "offline"."""
+    remote = await remote_search(code)
+    if remote is not None:
+        return remote, "garlicsaves"
+    local = [_clean(entry) for entry in lookup(code)]
+    if local:
+        return local, "local"
+    return [], "offline"
+
+
+def _sce_label(sce: str) -> str:
+    """SCE_DATA_TRANSFER_ERROR_SEARCH_TIMEOUT -> 'Data transfer: search timeout'."""
+    name = sce.removeprefix("SCE_")
+    module, _, reason = name.partition("_ERROR_")
+    words = (reason or module).replace("_", " ").lower()
+    if reason and module:
+        return f"{module.replace('_', ' ').capitalize()}: {words}"
+    return words.capitalize()
+
+
+def _result_block(item: dict, title: str = "") -> str:
+    platform = item["platform"].upper() or "?"
+    line = f"**[{platform}] {escape(item['code'] or '—')}**"
+    if item["hex"]:
+        line += f" · `{item['hex']}`"
+    details = [line]
+    if item["sce"]:
+        details.append(f"`{item['sce']}`")
+    if item["desc"] and item["desc"] != title:
+        details.append(escape(item["desc"]))
+    return "\n".join(details)
+
+
+def _network_steps() -> str:
+    return "**What to do**\n" + numbered(NETWORK_STEPS)
+
+
+def error_card(code: str, results: list[dict] | None = None, source: str = "garlicsaves"):
+    """The card for one PlayStation code. results come from search()."""
+    normalized = normalize_code(code)
     lookup_link = Link("Look up on GarlicSaves", lookup_url(normalized), "🔎")
+    results = results or []
 
     if normalized == QUEUE_BACKED_UP:
         return card(
@@ -92,37 +196,61 @@ def error_card(code: str):
             links=[Link("Get Priority", config.PRIORITY_URL, "⚡"), Link("Live queue", config.STATUS_URL, "📊")],
         )
 
-    if normalized.startswith("NW-"):
-        return card(
-            f"{normalized} · Network connection issue",
-            "This code usually means the PC and the PS5 could not reach each other.",
-            SEP,
-            "**What to do**\n" + numbered(NETWORK_STEPS),
-            color=Colors.ORANGE,
-            links=[lookup_link],
-        )
+    data_transfer = any(item["sce"].startswith("SCE_DATA_TRANSFER_") for item in results)
+    network = normalized.startswith("NW-") or data_transfer
 
-    results = lookup(code)
     if not results:
+        if normalized.startswith("NW-"):
+            return card(
+                f"{normalized} · Network connection issue",
+                "This code usually means the PC and the PS5 could not reach each other.",
+                SEP,
+                _network_steps(),
+                color=Colors.ORANGE,
+                links=[lookup_link],
+            )
+        if source == "offline":
+            return card(
+                f"{escape(normalized)} · Lookup unavailable",
+                "I couldn't reach the GarlicSaves error lookup right now. Try the button, or ask again in a minute.",
+                color=Colors.MUTED,
+                links=[lookup_link],
+            )
         return card(
-            f"{escape(code)} · Not in the local list",
-            "I don't have a description for this code here. The GarlicSaves error lookup covers PS4 and PS5 codes.",
+            f"{escape(normalized)} · No match",
+            "GarlicSaves has no entry for this code. Check that it is typed exactly as the PS5 shows it.",
             color=Colors.MUTED,
             links=[lookup_link],
         )
 
-    blocks = []
-    for entry in results:
-        platform = str(entry.get("platform", "?")).upper()
-        name = escape(entry.get("code") or "—")
-        hex_value = entry.get("hex") or "—"
-        sce = entry.get("sce") or "—"
-        desc = escape(entry.get("desc") or "No description")
-        blocks += [SEP, f"**[{platform}] {name}** · `{hex_value}`\n`{sce}`\n{desc}"]
-    count = len(results)
+    first = results[0]
+    title = first["desc"] or (_sce_label(first["sce"]) if first["sce"] else "")
+    if len(results) > 1:
+        title = f"{len(results)} results"
+    spaced: list = []
+    for item in results:
+        if spaced:
+            spaced.append(SEP)
+        spaced.append(_result_block(item, title))
+    hint = HINTS.get(normalized) or (DATA_TRANSFER_HINT if data_transfer else None)
+    if hint or network:
+        spaced.append(SEP)
+        if hint:
+            spaced.append(hint)
+        if network:
+            spaced.append(_network_steps())
+    spaced.append(subtext("From the GarlicSaves error lookup" if source == "garlicsaves"
+                          else "From the local error list (GarlicSaves was unreachable)"))
     return card(
-        f"{escape(code)} · {count} result{'s' if count != 1 else ''}",
-        *blocks,
-        color=Colors.INFO,
+        f"{escape(normalized)} · {escape(title)}" if title else escape(normalized),
+        *spaced,
+        color=Colors.ORANGE if network else Colors.INFO,
         links=[lookup_link],
     )
+
+
+async def error_reply(code: str):
+    """Look the code up, then build its card."""
+    if normalize_code(code) == QUEUE_BACKED_UP:
+        return error_card(code)
+    return error_card(code, *await search(code))
