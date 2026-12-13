@@ -141,9 +141,10 @@ class CannedAnswerTests(unittest.IsolatedAsyncioTestCase):
             (garlicbot.tickets, "open_ticket", AsyncMock(return_value=False)),
             (garlicbot, "_mention_cooldowns", {}),
             (garlicbot, "fetch_status", AsyncMock(return_value=StatusResult(True, 0.2, 200, ONLINE))),
-            (autoresponse, "fetch_status", AsyncMock(return_value=StatusResult(True, 0.2, 200, ONLINE))),
+            (autoresponse, "fetch_status", AsyncMock(return_value=StatusResult(True, 0.2, 200, dict(ONLINE, free_queue_closed=False)))),
             (autoresponse, "load", lambda: dict(autoresponse.DEFAULTS)),
             (autoresponse, "_last", {}),
+            (autoresponse, "_next_variant", 1),
             (chat, "reply", AsyncMock()),
         ):
             replacement = patch.object(target, name, value)
@@ -161,7 +162,7 @@ class CannedAnswerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_each_canned_answer_is_a_card(self):
         cases = {
-            "how do i get priority?": "GarlicSaves Priority 👑",
+            "how do i get priority?": "👑 GarlicSaves Priority",
             "is garlicsaves down?": "[GarlicSaves](https://garlicsaves.com) is online",
             "my ppr is stuck in the queue": "Delayed PPR",
             "it says invalid api": "Outdated GarlicTransfer",
@@ -177,7 +178,7 @@ class CannedAnswerTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(autoresponse, "fetch_status", AsyncMock(return_value=StatusResult(
                 True, 0.2, 200, dict(ONLINE, free_queue_closed=True)))):
             message = await self.ask("when is the free queue coming back?")
-        self.assertIn("suspended until further notice", view_text(sent_view(message.reply)))
+        self.assertIn("until further notice", view_text(sent_view(message.reply)))
         autoresponse._last.clear()
         with patch.object(autoresponse, "fetch_status", AsyncMock(return_value=StatusResult(False, 0.2, 503))):
             message = await self.ask("garlic is downed")
@@ -193,8 +194,18 @@ class CannedAnswerTests(unittest.IsolatedAsyncioTestCase):
             duplicate = await self.ask("when is free coming back")
         for message in (first, second):
             self.assertIn("suspended until further notice", view_text(sent_view(message.reply)))
+        self.assertIn("Free Queue Temporarily Suspended", view_text(sent_view(first.reply)))
+        self.assertIn("Free Access Unavailable", view_text(sent_view(second.reply)))
         duplicate.reply.assert_not_awaited()
         self.assertEqual(fetch.await_count, 2)
+
+    async def test_unknown_queue_does_not_promote_priority(self):
+        with patch.object(autoresponse, "fetch_status", AsyncMock(return_value=StatusResult(
+                True, 0.2, 200, {}))):
+            message = await self.ask("is garlic down")
+        view = sent_view(message.reply)
+        self.assertIn("Queue status unavailable", view_text(view))
+        self.assertNotIn("https://garlicsaves.com/donate/priority", view_links(view))
 
     async def test_latest_release_needs_a_mention(self):
         message = await self.ask("<@222> where do i download the latest garlictransfer?", mention=True)
