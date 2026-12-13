@@ -113,4 +113,4 @@ The same checks run in GitHub Actions on Python 3.10 and 3.13.
 
 ## Automatic responses
 
-Owner IDs use the existing GT_DIAGNOSTICS_OWNER_IDS configuration. Use /autoresponse edit (field: triggers, value: comma-separated phrases), list, test and preview. Other editable fields: enabled, title, message, color, button, url, cooldown. The automatic closure response requires a live closed-queue flag. Settings are persisted at GARLICBOT_AUTORESPONSE_FILE (default ~/.garlicbot_autoresponse.json).
+Owner IDs use the existing GT_DIAGNOSTICS_OWNER_IDS configuration. Use /autoresponse edit (field: triggers, value: comma-separated phrases), list, test and preview. Other editable fields: enabled, title, message, color, button, url, cooldown, context_matching (true/false). Context matching recognizes natural variations of service and free queue questions, including with existing custom triggers. Disable it to match only the editable phrase list. Cooldowns apply per channel, member and question category. The automatic closure response requires a live closed-queue flag. Settings are persisted at GARLICBOT_AUTORESPONSE_FILE (default ~/.garlicbot_autoresponse.json).
