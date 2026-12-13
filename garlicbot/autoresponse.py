@@ -31,8 +31,9 @@ DEFAULTS = {
     "button": "Get Priority",
     "url": config.PRIORITY_URL,
     "cooldown": 120,
+    "context_matching": True,
 }
-_last: dict[int, float] = {}
+_last: dict[tuple[int, int, str], float] = {}
 
 
 def load():
@@ -65,12 +66,30 @@ def normalize(text):
     return " ".join(re.findall(r"[\w']+", text.casefold().replace("’", "'")))
 
 
-def matches(text, triggers):
+def match_key(text, triggers, context_matching=True):
     normalized = " " + normalize(text) + " "
-    return any((" " + normalize(t) + " ") in normalized for t in triggers if normalize(t)) or (
-        # Recognize the common typo without broadly matching unrelated words.
-        " garlic is downed " in normalized and "garlic is down" in triggers
-    )
+    if context_matching:
+        if re.search(r"\b(?:garlic|garlicsaves|garlic saves)\b", normalized) and re.search(
+                r"\b(?:down|downed|offline|not working|isn't working|back up|unavailable)\b", normalized):
+            return "service"
+        if re.search(r"\bfree\b", normalized) and re.search(
+                r"\b(?:queue|processing|decrypt|decrypting|back up|back|available|working again|"
+                r"open again|reopen|closed|suspended|alternative)\b", normalized):
+            # Avoid unrelated free products, giveaways and other casual conversation.
+            if not re.search(r"\b(?:free games?|free nitro|free giveaway|free shipping)\b", normalized):
+                return "free"
+        if re.search(r"\b(?:another|alternative|other)\b", normalized) and re.search(
+                r"\b(?:decrypt|decrypting|resign|resigning)\b", normalized):
+            return "alternative"
+    for trigger in triggers:
+        phrase = normalize(trigger)
+        if phrase and (" " + phrase + " ") in normalized:
+            return "phrase:" + phrase
+    return None
+
+
+def matches(text, triggers, context_matching=True):
+    return match_key(text, triggers, context_matching) is not None
 
 
 def response_card(settings):
@@ -80,13 +99,16 @@ def response_card(settings):
 
 async def respond(message, text):
     settings = load()
-    if not settings["enabled"] or not matches(text, settings["triggers"]):
+    if not settings["enabled"]:
+        return False
+    intent = match_key(text, settings["triggers"], settings["context_matching"])
+    if intent is None:
         return False
     now = time.monotonic()
-    channel = message.channel.id
-    if now - _last.get(channel, float("-inf")) < settings["cooldown"]:
+    key = (message.channel.id, message.author.id, intent)
+    if now - _last.get(key, float("-inf")) < settings["cooldown"]:
         return True
-    _last[channel] = now
+    _last[key] = now
     if len(_last) > 2048:
         for key in list(_last):
             if now - _last[key] > 3600:
@@ -129,7 +151,7 @@ def register(bot):
                 if not 0 <= seconds <= 3600:
                     raise ValueError()
                 settings[field] = seconds
-            elif field == "enabled":
+            elif field in ("enabled", "context_matching"):
                 if value.lower() not in ("true", "false"):
                     raise ValueError()
                 settings[field] = value.lower() == "true"
@@ -159,7 +181,7 @@ def register(bot):
     async def test(interaction: discord.Interaction, message: str):
         if await check(interaction):
             settings = load()
-            result = settings["enabled"] and matches(message, settings["triggers"])
+            result = settings["enabled"] and matches(message, settings["triggers"], settings["context_matching"])
             await interaction.response.send_message("Trigger matched." if result else "No active match.",
                                                     ephemeral=True)
 
@@ -169,6 +191,7 @@ def register(bot):
             data = load()
             summary = f"Enabled: {data['enabled']}\nColor: {data['color']}\nCooldown: {data['cooldown']}s\nTriggers: "
             summary += ", ".join(data["triggers"])
+            summary += f"\nContext matching: {data['context_matching']}"
             await interaction.response.send_message(summary[:1900], ephemeral=True,
                                                     allowed_mentions=discord.AllowedMentions.none())
 
