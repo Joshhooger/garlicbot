@@ -218,7 +218,9 @@ class CannedAnswerTests(unittest.IsolatedAsyncioTestCase):
             message = await self.ask("is free up")
         view = sent_view(message.reply)
         self.assertIn("Queue Notice", view_text(view))
-        self.assertIn("3 waiting", view_text(view))
+        self.assertIn("**Priority queue:** 3", view_text(view))
+        self.assertIn("**Workers:** 30", view_text(view))
+        self.assertIn("**Users:** 1200", view_text(view))
         self.assertEqual(view_color(view), 0xE67E22)
 
     async def test_unknown_queue_does_not_promote_priority(self):
