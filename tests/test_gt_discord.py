@@ -111,10 +111,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
     async def test_playstation_error_uses_existing_lookup(self):
         sample = {"code": "CE-30001-4", "platform": "ps4", "desc": "Sample PlayStation error"}
         message = self.message("<@222> ce-30001-4")
-        with patch.object(playstation_errors, "_database", lambda: (sample,)):
+        # GarlicSaves unreachable: the local list answers instead.
+        with patch.object(playstation_errors, "_database", lambda: (sample,)), \
+                patch.object(playstation_errors, "remote_search", AsyncMock(return_value=None)):
             await garlicbot.on_message(message)
-            await asyncio.sleep(0)
+            await asyncio.gather(*garlicbot._background)
         self.assertIn("Sample PlayStation error", view_text(sent_view(message.reply)))
+        self.assertIn("From the local error list", view_text(sent_view(message.reply)))
         self.assertIn("https://garlicsaves.com/tools/error-lookup?q=CE-30001-4&platform=all", view_links(sent_view(message.reply)))
 
     async def test_dm_lookup_matches_public(self):

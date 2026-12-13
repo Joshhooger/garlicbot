@@ -28,9 +28,13 @@ export GARLICBOT_LOG_FILE=~/.garlic_discord_mod.log
 ```
 
 The optional `garlicbot-source-context.md` file is intentionally ignored. Do not add internal source code, private credentials, API keys, customer data, or private infrastructure details to it.
-It can sit in `data/` or, as before, next to `garlic_discord_mod.py`. The same goes
-for the optional PlayStation error database `error_codes.json`: without it, error
-codes link to the [GarlicSaves error lookup](https://garlicsaves.com/tools/error-lookup).
+It can sit in `data/` or, as before, next to `garlic_discord_mod.py`.
+
+PlayStation error codes (`CE-…`, `NW-…`, `0x80…`, `SCE_…`) are looked up live with
+the search behind the [GarlicSaves error lookup](https://garlicsaves.com/tools/error-lookup)
+(`/tools/api/error-search`), so the bot shows the same result as the site. Answers
+are cached for an hour. The optional local database `error_codes.json` (in `data/` or
+next to `garlic_discord_mod.py`) is only used when GarlicSaves can't be reached.
 
 ## Run
 

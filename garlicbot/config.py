@@ -65,6 +65,7 @@ SITE_URL = "https://garlicsaves.com"
 STATUS_URL = f"{SITE_URL}/api/v1/stats"
 PRIORITY_URL = f"{SITE_URL}/donate/priority"
 ERROR_LOOKUP_URL = f"{SITE_URL}/tools/error-lookup"
+ERROR_SEARCH_API = f"{SITE_URL}/tools/api/error-search"
 RELEASES_URL = "https://github.com/earthonion/GarlicTransfer/releases/latest"
 
 # GarlicSaves takes up to 500 waiting jobs in its free queue.

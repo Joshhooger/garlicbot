@@ -109,12 +109,44 @@ class PlayStationErrorTests(unittest.TestCase):
         self.assertIn("**Private networks**", view_text(view))
         self.assertIn("q=NW-102264-1", view_links(view)[0])
 
-    def test_without_database_links_to_garlicsaves(self):
-        with patch.object(playstation_errors, "_database", lambda: ()):
-            view = playstation_errors.error_card("CE-34878-0")
-        self.assertIn("Not in the local list", view_text(view))
+    def test_no_match_and_offline(self):
+        view = playstation_errors.error_card("CE-34878-0", [], "garlicsaves")
+        self.assertIn("No match", view_text(view))
         self.assertEqual(view_links(view),
                          ["https://garlicsaves.com/tools/error-lookup?q=CE-34878-0&platform=all"])
+        self.assertIn("Lookup unavailable", view_text(playstation_errors.error_card("CE-34878-0", [], "offline")))
+
+    def test_data_transfer_result_from_garlicsaves(self):
+        result = playstation_errors._clean({"code": "CE-112025-1", "desc": "", "hex": "0x81620100",
+                                            "platform": "ps5", "sce": "SCE_DATA_TRANSFER_ERROR_SEARCH_TIMEOUT"})
+        view = playstation_errors.error_card("ce-112025-1", [result])
+        text = view_text(view)
+        self.assertIn("### CE-112025-1 · Data transfer: search timeout", text)
+        self.assertIn("**[PS5] CE-112025-1** · `0x81620100`", text)
+        self.assertIn("`SCE_DATA_TRANSFER_ERROR_SEARCH_TIMEOUT`", text)
+        self.assertIn("Can't find your other console", text)
+        self.assertIn("**Private networks**", text)
+        self.assertIn("From the GarlicSaves error lookup", text)
+        self.assertEqual(view_color(view), Colors.ORANGE)
+
+    def test_several_results_and_placeholders(self):
+        rows = [playstation_errors._clean(row) for row in (
+            {"code": "CE-30001-4", "desc": "Operation not permitted", "hex": "0x80020001", "platform": "ps4",
+             "sce": "SCE_KERNEL_ERROR_EPERM"},
+            {"code": "CE-100001-2", "desc": "", "hex": "0x80020001", "platform": "ps5",
+             "sce": "Description not found in error description file."},
+        )]
+        text = view_text(playstation_errors.error_card("0X80020001", rows))
+        self.assertIn("### 0x80020001 · 2 results", text)
+        self.assertIn("Operation not permitted", text)
+        self.assertNotIn("Description not found", text)
+
+    def test_single_result_does_not_repeat_its_description(self):
+        row = playstation_errors._clean({"code": "CE-34878-0", "desc": "Application has crashed",
+                                         "hex": "0x80BA000C", "platform": "ps4",
+                                         "sce": "SCE_SHELL_UTIL_ERROR_APPLICATION_CRASH"})
+        text = view_text(playstation_errors.error_card("CE-34878-0", [row]))
+        self.assertEqual(text.count("Application has crashed"), 1)
 
     def test_lookup_order(self):
         rows = (

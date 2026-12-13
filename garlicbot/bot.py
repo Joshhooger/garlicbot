@@ -251,6 +251,10 @@ async def _find_error_code(message: discord.Message, text: str) -> str | None:
     return None
 
 
+async def _reply_error_code(message: discord.Message, code: str) -> None:
+    await reply_card(message, await playstation_errors.error_reply(code))
+
+
 async def _answer_mention(message: discord.Message, text: str) -> bool:
     role_id = _bot_role_id(message.guild)
     if not _addressed_to_bot(message, role_id):
@@ -272,7 +276,7 @@ async def _answer_mention(message: discord.Message, text: str) -> bool:
         return True
     code = await _find_error_code(message, clean)
     if code:
-        run_in_background(reply_card(message, playstation_errors.error_card(code)))
+        run_in_background(_reply_error_code(message, code))
         log.info("  error lookup for %s in #%s", code, message.channel.name)
     else:
         run_in_background(chat.reply(message, clean, bot.user, is_modlog=is_modlog))
