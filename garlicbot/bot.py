@@ -201,11 +201,7 @@ async def _enforce_outfit_screenshot(message: discord.Message) -> bool:
 async def _canned_answer(message: discord.Message, text: str) -> bool:
     if await autoresponse.respond(message, text):
         return True
-    if support.PRIORITY_QUESTION_RE.search(text):
-        await reply_card(message, support.priority_card())
-    elif support.STATUS_QUESTION_RE.search(text):
-        await reply_card(message, status_card(await fetch_status()))
-    elif support.PPR_DELAY_RE.search(text):
+    if support.PPR_DELAY_RE.search(text):
         await reply_card(message, status_card(await fetch_status(), ppr_delay=True))
     elif support.INVALID_API_RE.search(text):
         await reply_card(message, support.invalid_api_card())
