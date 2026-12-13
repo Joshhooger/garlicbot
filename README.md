@@ -110,3 +110,9 @@ python -m unittest discover -s tests -v
 ```
 
 The same checks run in GitHub Actions on Python 3.10 and 3.13.
+
+## Automatic responses and media moderation
+
+Owner IDs use the existing GT_DIAGNOSTICS_OWNER_IDS configuration. Use /autoresponse edit (field: triggers, value: comma-separated phrases), list, test and preview. Other editable fields: enabled, title, message, color, button, url, cooldown. The automatic closure response requires a live closed-queue flag. Settings are persisted at GARLICBOT_AUTORESPONSE_FILE (default ~/.garlicbot_autoresponse.json).
+
+Install Pillow with the project dependencies. /automod media edits mode (off, review, enforce), gore, feces, minutes, color, title, message, excluded_channels and excluded_roles. /automod status shows settings. Persist GARLICBOT_MEDIA_FILE (default ~/.garlicbot_media.json). Media is sent to the configured Gemini provider for classification when review or enforce is enabled. Start with review, verify accuracy and staff log permissions before enforcement. Default timeout is 15 minutes. Only supported Discord CDN images and animations within size/frame limits are checked; other links and video are not yet supported. Uncertain classifications do not punish. No deployment is included.
