@@ -196,6 +196,29 @@ class CannedAnswerTests(unittest.IsolatedAsyncioTestCase):
             await garlicbot.on_message(message)
         return message
 
+    async def test_priority_questions_to_the_bot_get_the_priority_card(self):
+        for text in ("<@222> priority", "<@222> priority queue", "<@222> what is priority",
+                     "<@222> what's the priority queue?", "<@222> how do i get priority", "<@222> prio?"):
+            with self.subTest(text=text):
+                garlicbot._mention_cooldowns.clear()
+                message = await self.ask(text, mention=True)
+                self.assertIn("👑 GarlicSaves Priority", view_text(sent_view(message.reply)))
+        chat.reply.assert_not_awaited()
+
+    async def test_detailed_priority_questions_go_to_the_ai(self):
+        for text in ("<@222> how much is priority", "<@222> does single use priority include ppr",
+                     "<@222> my priorities are weird"):
+            with self.subTest(text=text):
+                garlicbot._mention_cooldowns.clear()
+                await self.ask(text, mention=True)
+        self.assertEqual(chat.reply.call_count, 3)
+
+    def test_priority_question_detection(self):
+        self.assertTrue(support.priority_question("<@222> PRIORITY QUEUE"))
+        self.assertTrue(support.priority_question("hey what is garlicsaves priority?"))
+        self.assertFalse(support.priority_question("is priority worth it"))
+        self.assertFalse(support.priority_question("priorities"))
+
     async def test_each_canned_answer_is_a_card(self):
         cases = {
             "how do i get priority?": "👑 GarlicSaves Priority",
