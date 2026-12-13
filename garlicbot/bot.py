@@ -99,6 +99,10 @@ async def setup_hook():
         try:
             synced = await bot.tree.sync()
             log.info("Synced slash commands: %s", ", ".join(command.name for command in synced))
+            for command in synced:
+                if command.name == "autoresponse":
+                    log.info("Synced autoresponse options: %s",
+                             ", ".join(option.name for option in command.options))
         except discord.HTTPException as exc:
             log.warning("Could not sync slash commands (HTTP %s)", exc.status)
 
