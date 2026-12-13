@@ -141,7 +141,7 @@ def status_card(result: StatusResult, ppr_delay: bool = False):
 
     return card(
         "GarlicSaves is online",
-        f"{free_indicator} **Free queue:** {free_label} · 🟨 **Priority queue:** {_count(stats.get('priority_queued'))}\n"
+        f"{free_indicator} **Free queue:** {free_label} · ⭐ **Priority queue:** {_count(stats.get('priority_queued'))}\n"
         + summary,
         assessment(stats, ppr_delay),
         color=Colors.OK,
