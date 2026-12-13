@@ -50,6 +50,14 @@ class ErrorSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await playstation_errors.remote_search("CE-99999-9"), [])
         self.assertIn("No match", view_text(await playstation_errors.error_reply("CE-99999-9")))
 
+    async def test_empty_remote_result_does_not_use_stale_local_entry(self):
+        self.reply = {"results": []}
+        stale = {"code": "CE-99999-9", "desc": "Stale local answer", "platform": "ps4"}
+        with patch.object(playstation_errors, "_database", lambda: (stale,)):
+            text = view_text(await playstation_errors.error_reply("CE-99999-9"))
+        self.assertIn("No match", text)
+        self.assertNotIn("Stale local answer", text)
+
     async def test_server_error_and_bad_answers_fall_back(self):
         with patch.object(playstation_errors, "_database", lambda: ()):
             for status, reply in ((503, {}), (200, None), (200, {"results": "nope"}), (200, [1, 2])):

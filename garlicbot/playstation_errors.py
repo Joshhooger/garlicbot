@@ -146,12 +146,12 @@ async def remote_search(code: str, limit: int = 5) -> list[dict] | None:
 async def search(code: str) -> tuple[list[dict], str]:
     """(results, source): source is "garlicsaves", "local" or "offline"."""
     remote = await remote_search(code)
-    if remote:
+    if remote is not None:
         return remote, "garlicsaves"
     local = [_clean(entry) for entry in lookup(code)]
     if local:
         return local, "local"
-    return [], "garlicsaves" if remote is not None else "offline"
+    return [], "offline"
 
 
 def _sce_label(sce: str) -> str:
