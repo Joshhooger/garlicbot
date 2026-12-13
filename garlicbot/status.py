@@ -125,7 +125,6 @@ def status_card(result: StatusResult, ppr_delay: bool = False):
     workers = _count(stats.get("workers_online"))
     closed = stats.get("free_queue_closed") is True
     busy = free_queue >= 100 or workers == 0 or ppr_delay
-    free_color = Colors.ERROR if closed else Colors.WARN if busy else Colors.OK
     free_indicator = "🔴" if closed else "🟡" if busy else "🟢"
     free_state = "closed" if closed else "high demand" if busy else "open"
     free_label = f"{free_queue}/{config.FREE_QUEUE_LIMIT} ({free_state})"
@@ -145,6 +144,6 @@ def status_card(result: StatusResult, ppr_delay: bool = False):
         f"{free_indicator} **Free queue:** {free_label} · 🟨 **Priority queue:** {_count(stats.get('priority_queued'))}\n"
         + summary,
         assessment(stats, ppr_delay),
-        color=free_color,
+        color=Colors.OK,
         links=links,
     )
