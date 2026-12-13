@@ -60,16 +60,91 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("**Channel:** <#300>", text)
         author.timeout.assert_awaited_once()
 
+    def test_begging_detection_avoids_normal_questions(self):
+        priority_matches = (
+            "free priority please",
+            "can I get free priority?",
+            "could u have priority for free",
+            "please give me priority",
+            "can someone buy me priority",
+            "could somebody gift us free prio",
+        )
+        for text in priority_matches:
+            with self.subTest(priority=text):
+                self.assertTrue(moderation.is_priority_begging(text))
+        priority_misses = (
+            "how do I buy priority?",
+            "can I get a refund for priority?",
+            "is priority free?",
+            "what does the $1 plan include?",
+            "priority is not working after payment",
+            "free queue is slow can I use priority",
+        )
+        for text in priority_misses:
+            with self.subTest(priority=text):
+                self.assertFalse(moderation.is_priority_begging(text))
+        queue_matches = (
+            "please reopen the free queue",
+            "reopen free queue pls",
+            "reopen the free queue",
+            "can you reopen the free queue?",
+            "could you guys bring back free queue",
+            "let us use the free queue again",
+            "we want free queue back",
+        )
+        for text in queue_matches:
+            with self.subTest(queue=text):
+                self.assertTrue(moderation.is_free_queue_begging(text))
+        queue_misses = (
+            "when will the free queue reopen?",
+            "is the free queue open?",
+            "free queue is closed until further notice",
+            "can I get a refund because free queue closed",
+            "please reopen my ticket",
+        )
+        for text in queue_misses:
+            with self.subTest(queue=text):
+                self.assertFalse(moderation.is_free_queue_begging(text))
+
+    async def test_begging_timeouts_do_not_delete_messages(self):
+        cases = (
+            ("free priority please", "mute_1h", "Begging for free Priority", "1 hour"),
+            ("please reopen the free queue", "mute_30m", "Begging to reopen the free queue", "30 minutes"),
+        )
+        for text, action, reason, label in cases:
+            with self.subTest(action=action):
+                log_channel = channel(name="mod-log")
+                author = MagicMock(spec=discord.Member)
+                author.id, author.display_name, author.mention, author.roles = 9, "beggar", "<@9>", []
+                author.guild_permissions = discord.Permissions.none()
+                author.bot = False
+                author.timeout, author.send = AsyncMock(), AsyncMock()
+                message = fake_message(text, channel_obj=channel(name="general"), author=author, mention=False,
+                                       guild=SimpleNamespace(me=None, text_channels=[log_channel]))
+                with patch.object(garlicbot.tickets, "follow_ticket", AsyncMock(return_value=False)), \
+                        patch.object(garlicbot.tickets, "open_ticket", AsyncMock(return_value=False)), \
+                        patch.object(garlicbot, "_canned_answer", AsyncMock(return_value=False)) as canned:
+                    await garlicbot.on_message(message)
+                author.timeout.assert_awaited_once_with(garlicbot.config.MUTE_DURATIONS[action], reason=reason)
+                message.delete.assert_not_awaited()
+                canned.assert_not_awaited()
+                self.assertIn("Muted", view_text(sent_view(log_channel.send)))
+                notice = view_text(sent_view(author.send))
+                self.assertIn(label, notice)
+                self.assertNotIn("Your message was removed", notice)
+
     async def test_members_with_roles_are_not_moderated(self):
         author = MagicMock(spec=discord.Member)
         author.bot, author.id, author.display_name = False, 8, "trusted"
         author.roles = [object(), object()]
-        message = fake_message("anything at all", author=author, mention=False)
+        author.timeout = AsyncMock()
+        message = fake_message("free priority please", author=author, mention=False)
         check = AsyncMock()
         with patch.object(moderation, "check", check), \
                 patch.object(garlicbot.tickets, "follow_ticket", AsyncMock(return_value=False)):
             await garlicbot.on_message(message)
         check.assert_not_awaited()
+        author.timeout.assert_not_awaited()
 
 
 if __name__ == "__main__":

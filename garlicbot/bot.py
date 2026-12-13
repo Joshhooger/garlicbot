@@ -1,9 +1,9 @@
 """The Discord client and the message router.
 
 on_message checks, in order: modded-outfits posts, ticket commands, iOS
-diagnostic codes, ticket replies, new tickets, canned support answers,
-@mentions (error codes or AI chat), then silent moderation. The first handler
-that answers ends the routing.
+diagnostic codes, ticket replies, new tickets, begging timeouts, canned support
+answers, @mentions (error codes or AI chat), then silent moderation. The first
+handler that answers ends the routing.
 """
 from __future__ import annotations
 
@@ -279,6 +279,26 @@ async def _answer_mention(message: discord.Message, text: str) -> bool:
     return True
 
 
+async def _moderate_begging(message: discord.Message, text: str) -> bool:
+    member = message.author
+    if has_roles(member) or is_staff(member):
+        return False
+    if moderation.is_priority_begging(text):
+        action, reason = "mute_1h", "Begging for free Priority"
+    elif moderation.is_free_queue_begging(text):
+        action, reason = "mute_30m", "Begging to reopen the free queue"
+    else:
+        return False
+    log.info("  BEGGING in #%s by %s: %s | action=%s", message.channel.name, member.display_name, text[:120], action)
+    outcome = await moderation.apply(message, {"action": action, "reason": reason}, remove_message=False)
+    await moderation.post_mod_log(
+        moderation.find_log_channel(message.guild),
+        moderation.mod_log_card(outcome.action, member, moderation.channel_label(message.channel), reason, text,
+                                problems=outcome.problems),
+    )
+    return True
+
+
 async def _moderate(message: discord.Message, text: str) -> None:
     member = message.author
     if has_roles(member) or is_staff(member) or len(text) < 3 or text.startswith("!"):
@@ -329,6 +349,8 @@ async def on_message(message: discord.Message):
         return
 
     log.info("msg in #%s from %s: %s", message.channel.name, message.author.display_name, text[:80])
+    if await _moderate_begging(message, text):
+        return
     if await _canned_answer(message, text):
         return
     if await _answer_mention(message, text):

@@ -1,4 +1,4 @@
-"""Silent moderation: the AI judges a message, the bot applies the action.
+"""Moderation actions for deterministic rules and AI verdicts.
 
 Actions: delete, mute_5m / mute_30m / mute_1h, ban, rename. The member gets a
 DM card, the mod-log gets a card with what happened, including any action the
@@ -27,6 +27,36 @@ ACTION_STYLE = {
 }
 NEAR_MISS_WORDS = ("violation", "flag", "rude", "hostile", "borderline", "considered", "close")
 JSON_OBJECT_RE = re.compile(r'\{[^{}]*"flag"[^{}]*\}')
+PRIORITY_BEGGING_RES = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
+    r"\b(?:give|gift|buy|donate)\s+(?:me|us)\s+(?:free\s+)?prio(?:rity)?\b",
+    r"\b(?:can|could)\s+(?:i|u|someone|somebody|anyone|anybody)\s+(?:get|have|receive)\s+(?:some\s+)?free\s+prio(?:rity)?\b",
+    r"\b(?:can|could)\s+(?:i|u|someone|somebody|anyone|anybody)\s+(?:get|have|receive)\s+(?:some\s+)?prio(?:rity)?\s+for\s+free\b",
+    r"\bfree\s+prio(?:rity)?\s+(?:please|pls|plz)\b",
+    r"\b(?:please|pls|plz)\s+(?:give\s+me\s+|get\s+me\s+)?free\s+prio(?:rity)?\b",
+    r"\bprio(?:rity)?\s+for\s+free\s+(?:please|pls|plz)\b",
+    r"\bi\s+(?:want|need)\s+free\s+prio(?:rity)?\b",
+))
+
+
+FREE_QUEUE_BEGGING_RES = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
+    r"^\s*(?:reopen|open|bring\s+back)\s+(?:the\s+)?free\s+queue(?:\s+(?:now|again))?\s*[.!]?$",
+    r"\b(?:please|pls|plz)\s+(?:reopen|open|bring\s+back)\s+(?:the\s+)?free\s+queue\b",
+    r"\b(?:reopen|open|bring\s+back)\s+(?:the\s+)?free\s+queue\s+(?:please|pls|plz)\b",
+    r"\b(?:can|could)\s+(?:you|u|you\s+guys)\s+(?:please\s+)?(?:reopen|open|bring\s+back)\s+(?:the\s+)?free\s+queue\b",
+    r"\b(?:let|allow)\s+(?:me|us)\s+(?:use|have)\s+(?:the\s+)?free\s+queue\s+again\b",
+    r"\b(?:give|bring)\s+us\s+(?:the\s+)?free\s+queue\s+back\b",
+    r"\bwe\s+(?:want|need)\s+(?:the\s+)?free\s+queue\s+back\b",
+))
+
+
+def is_priority_begging(text: str) -> bool:
+    normalized = " ".join(text.split())
+    return any(pattern.search(normalized) for pattern in PRIORITY_BEGGING_RES)
+
+
+def is_free_queue_begging(text: str) -> bool:
+    normalized = " ".join(text.split())
+    return any(pattern.search(normalized) for pattern in FREE_QUEUE_BEGGING_RES)
 
 
 def parse_verdict(raw: str | None) -> dict:
@@ -90,7 +120,7 @@ def near_miss_card(member, channel: str, text: str, thinking: str):
     )
 
 
-def member_notice_card(action: str, reason: str, channel_name: str):
+def member_notice_card(action: str, reason: str, channel_name: str, message_removed: bool = True):
     """What the member receives by DM."""
     reason_line = f"**Reason:** {escape(reason)}"
     appeal = "If you think this was a mistake, contact a server admin."
@@ -100,14 +130,10 @@ def member_notice_card(action: str, reason: str, channel_name: str):
     if action == "ban":
         return card("You have been banned from the server", reason_line, color=0x23272A)
     label = MUTE_LABELS.get(action)
-    return card(
-        "Your message was removed",
-        f"Your message in **#{escape(channel_name)}** was removed and you've been muted for **{label}**.",
-        reason_line,
-        SEP,
-        appeal,
-        color=Colors.ORANGE,
-    )
+    title = "Your message was removed" if message_removed else "You have been muted"
+    detail = (f"Your message in **#{escape(channel_name)}** was removed and you've been muted for **{label}**."
+              if message_removed else f"You've been muted in **#{escape(channel_name)}** for **{label}**.")
+    return card(title, detail, reason_line, SEP, appeal, color=Colors.ORANGE)
 
 
 # Actions ------------------------------------------------------------------
@@ -136,15 +162,15 @@ async def _dm(member, view) -> None:
         pass  # DMs closed: nothing else to do
 
 
-async def apply(message: discord.Message, verdict: dict) -> Outcome:
-    """Delete the message and apply the punishment. Every failure is recorded."""
+async def apply(message: discord.Message, verdict: dict, remove_message: bool = True) -> Outcome:
+    """Apply the punishment and optionally delete the message. Every failure is recorded."""
     member = message.author
     reason = str(verdict.get("reason") or "rule violation")[:500]
     action = verdict.get("action", "delete")
     outcome = Outcome(action)
     problems = outcome.problems
 
-    if await _try(problems, "delete the message", message.delete()):
+    if remove_message and await _try(problems, "delete the message", message.delete()):
         log.info("  deleted message")
 
     if not isinstance(member, discord.Member):
@@ -162,8 +188,8 @@ async def apply(message: discord.Message, verdict: dict) -> Outcome:
         if await _try(problems, "time out the member",
                       member.timeout(MUTE_DURATIONS[action], reason=reason)):
             log.info("  muted %s for %s", member.display_name, MUTE_LABELS[action])
-        await _dm(member, member_notice_card(action, reason, message.channel.name))
-    # "delete" or an unknown action: the message is already gone.
+        await _dm(member, member_notice_card(action, reason, message.channel.name, remove_message))
+    # "delete" or an unknown action: the message is already gone when removal was requested.
 
     for problem in problems:
         log.warning("  %s", problem)
