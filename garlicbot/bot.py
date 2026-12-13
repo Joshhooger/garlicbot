@@ -51,6 +51,20 @@ def run_in_background(coroutine) -> asyncio.Task:
     return task
 
 
+# Support commands ----------------------------------------------------------
+
+@bot.tree.command(name="priority", description="Get the GarlicSaves Priority link")
+async def priority_command(interaction: discord.Interaction):
+    await interaction.response.send_message(view=support.priority_card(), allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="queue", description="Check the GarlicSaves queue and server status")
+async def queue_command(interaction: discord.Interaction):
+    await interaction.response.defer(thinking=True)
+    await interaction.followup.send(view=status_card(await fetch_status()),
+                                    allowed_mentions=discord.AllowedMentions.none())
+
+
 # Lifecycle ----------------------------------------------------------------
 
 @bot.event
