@@ -142,7 +142,11 @@ class CannedAnswerTests(unittest.IsolatedAsyncioTestCase):
             (garlicbot, "_mention_cooldowns", {}),
             (garlicbot, "fetch_status", AsyncMock(return_value=StatusResult(True, 0.2, 200, ONLINE))),
             (autoresponse, "fetch_status", AsyncMock(return_value=StatusResult(True, 0.2, 200, dict(ONLINE, free_queue_closed=False)))),
-            (autoresponse, "load", lambda: dict(autoresponse.DEFAULTS)),
+            (autoresponse, "load", lambda: dict(autoresponse.DEFAULTS, channel_cooldown=0, status_cache_seconds=0)),
+            (autoresponse, "_channel_last", {}),
+            (autoresponse, "_card_last", {}),
+            (autoresponse, "_context", {}),
+            (autoresponse, "_cached_status", None),
             (autoresponse, "_last", {}),
             (autoresponse, "_next_variant", 1),
             (chat, "reply", AsyncMock()),
@@ -173,7 +177,7 @@ class CannedAnswerTests(unittest.IsolatedAsyncioTestCase):
                 message = await self.ask(text)
                 self.assertIn(expected, view_text(sent_view(message.reply)))
                 options = message.reply.await_args.kwargs
-                if text == "is garlicsaves down?":
+                if text in ("is garlicsaves down?", "how do i get priority?"):
                     self.assertTrue(options["mention_author"])
                     self.assertEqual(options["allowed_mentions"].users, [message.author])
                     self.assertFalse(options["allowed_mentions"].everyone)
@@ -230,6 +234,21 @@ class CannedAnswerTests(unittest.IsolatedAsyncioTestCase):
         view = sent_view(message.reply)
         self.assertIn("Queue status unavailable", view_text(view))
         self.assertNotIn("https://garlicsaves.com/donate/priority", view_links(view))
+
+    async def test_channel_cooldown_and_cache(self):
+        settings = dict(autoresponse.DEFAULTS)
+        with patch.object(autoresponse, "load", return_value=settings), patch.object(
+                autoresponse, "fetch_status", AsyncMock(return_value=StatusResult(
+                    True, 0.2, 200, dict(ONLINE, free_queue_closed=True)))) as fetch:
+            first = await self.ask("is garlic down")
+            second = await self.ask("when is free coming back")
+            second.reply.assert_not_awaited()
+            self.assertIsNotNone(first.reply.await_args)
+            self.assertEqual(fetch.await_count, 1)
+            autoresponse._channel_last.clear()
+            third = await self.ask("when is free coming back")
+            self.assertIn("No ETA yet", view_text(sent_view(third.reply)))
+            self.assertEqual(fetch.await_count, 1)
 
     async def test_latest_release_needs_a_mention(self):
         message = await self.ask("<@222> where do i download the latest garlictransfer?", mention=True)
