@@ -65,14 +65,15 @@ def latest_release_requested(text: str) -> bool:
 
 
 def priority_card():
+    from .autoresponse import load
+
+    settings = load()
+    details = settings["priority_details"]
     return card(
-        "👑 GarlicSaves Priority",
-        "Get access to the Priority queue for faster save processing.",
-        SEP,
-        "⚡ **Faster queue access**\n⭐ **Dedicated Priority queue**\n❤️ **Support GarlicSaves**",
-        SEP,
-        color=0xD4AF37,
-        links=[Link("Get Priority", config.PRIORITY_URL, "👑")],
+        settings["priority_title"], settings["priority_message"],
+        *([SEP, details, SEP] if details else []),
+        color=int(settings["priority_color"][1:], 16),
+        links=[Link(settings["priority_button"], settings["priority_url"], "👑")],
     )
 
 
