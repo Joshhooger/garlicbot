@@ -157,5 +157,13 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
         author.timeout.assert_not_awaited()
 
 
+class PromptTests(unittest.TestCase):
+    def test_chat_prompt_answers_garlicsaves_questions_from_the_knowledge_base(self):
+        from garlicbot.prompts import HISTORY_PROMPT
+        self.assertIn("answered from the GarlicSaves knowledge base", HISTORY_PROMPT)
+        self.assertIn("Never say you couldn't find it in the chat", HISTORY_PROMPT)
+        self.assertNotIn("If you don't find anything relevant in the history, just say so honestly", HISTORY_PROMPT)
+
+
 if __name__ == "__main__":
     unittest.main()

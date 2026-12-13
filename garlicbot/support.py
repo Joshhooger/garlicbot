@@ -30,6 +30,14 @@ HELP_KEYWORDS_RE = re.compile(
     r"\b(help|issue|error|problem|bug|broken|not working|doesn.?t work|can.?t|crash|stuck|fix|how do i|how to)\b",
     re.I,
 )
+PRIORITY_ONLY_RE = re.compile(
+    r"^(?:(?:hey|yo|bro|pls|please)\s+)*"
+    r"(?:(?:what(?:'s|s|\s+is)|explain|tell\s+me\s+about|info(?:\s+(?:on|about))?|"
+    r"how\s+(?:do|can)\s+i\s+(?:get|buy)|where\s+(?:do|can)\s+i\s+(?:get|buy)|link\s+(?:for|to))\s+)?"
+    r"(?:the\s+)?(?:garlic\s*saves\s+|garlic\s+)?prio(?:rity|rty)?(?:\s+queue)?"
+    r"(?:\s+(?:link|plan|plans|info))?\s*[?!.]*$",
+    re.I,
+)
 INVALID_API_RE = re.compile(r"\binvalid\s+api\b", re.I)
 NETWORK_SETUP_RE = re.compile(
     r"private mode|network setup|network discovery|can.?t find (?:my |the )?ps5|ps5 not found|discovery failed", re.I)
@@ -53,6 +61,19 @@ NETWORK_SETUP_STEPS = [
     "In GarlicTransfer, use **Discover Consoles** or **Manual Connect** with the PS5 IPv4 address. Restart the app "
     "and router if discovery previously worked.",
 ]
+
+
+MENTION_RE = re.compile(r"<@[!&]?\d+>")
+
+
+def without_mentions(text: str) -> str:
+    """The message text with user and role mentions removed."""
+    return " ".join(MENTION_RE.sub(" ", text).split())
+
+
+def priority_question(text: str) -> bool:
+    """A short message that only asks about Priority ("priority", "what is priority queue?")."""
+    return bool(PRIORITY_ONLY_RE.match(without_mentions(text)))
 
 
 def latest_release_requested(text: str) -> bool:
