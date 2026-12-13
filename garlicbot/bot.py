@@ -17,7 +17,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from . import autoresponse, chat, config, moderation, playstation_errors, support, tickets
+from . import autoresponse, chat, config, media_moderation, moderation, playstation_errors, support, tickets
 from .config import log
 from .gt_discord import authorized, handle_gt_mention, register_gt_diagnostics
 from .members import has_roles, is_staff
@@ -31,6 +31,7 @@ intents.members = True
 bot = commands.Bot(command_prefix="!", intents=intents)
 gt_diagnostics = register_gt_diagnostics(bot)
 autoresponse.register(bot)
+media_moderation.register(bot)
 
 _mention_cooldowns: dict[int, float] = {}
 _background: set[asyncio.Task] = set()
@@ -312,6 +313,8 @@ async def on_message(message: discord.Message):
     if not message.guild:
         if message.content:
             await handle_gt_mention(message, bot.user, gt_diagnostics)
+        return
+    if await media_moderation.inspect(message):
         return
     if await _enforce_outfit_screenshot(message):
         return
