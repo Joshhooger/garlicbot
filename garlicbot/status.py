@@ -127,7 +127,7 @@ def status_card(result: StatusResult, ppr_delay: bool = False):
     busy = free_queue >= 100 or workers == 0 or ppr_delay
     free_indicator = "🔴" if closed else "🟡" if busy else "🟢"
     free_state = "closed" if closed else "high demand" if busy else "open"
-    free_label = f"{free_queue}/{config.FREE_QUEUE_LIMIT} ({free_state})"
+    free_label = f"{free_queue} ({free_state})"
 
     # Keep the three rate metrics on the same line when space allows.
     summary = fields([
