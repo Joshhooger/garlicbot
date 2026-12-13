@@ -1,6 +1,7 @@
 """Editable, owner-managed automatic queue responses."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -29,6 +30,12 @@ DEFAULTS = {
     "button": "Get Priority",
     "url": config.PRIORITY_URL,
     "cooldown": 30,
+    "channel_cooldown": 15,
+    "duplicate_cooldown": 60,
+    "status_cache_seconds": 10,
+    "allowed_channels": [],
+    "excluded_channels": [],
+    "followup_seconds": 90,
     "context_matching": True,
     "variant2_title": "GarlicSaves - Queue Notice",
     "variant2_message": "Free access is suspended until further notice.",
@@ -68,6 +75,11 @@ DEFAULTS = {
 }
 _last: dict[tuple[int, int, str], float] = {}
 _next_variant = 1
+_channel_last = {}
+_card_last = {}
+_context = {}
+_cached_status = None
+_status_lock = asyncio.Lock()
 
 
 def load():
@@ -138,7 +150,7 @@ def primary_owner():
 
 def editor_authorized(interaction, actor=None, owner_only=False):
     owner = primary_owner()
-    if owner is None or interaction.guild is not None:
+    if interaction.guild is not None:
         return False
     user = interaction.user.id
     if actor is not None and user != actor:
@@ -171,6 +183,23 @@ def normalize(text):
 
 def match_key(text, triggers, context_matching=True, reopening_triggers=None, service_triggers=(), priority_triggers=()):
     normalized = " " + normalize(text) + " "
+    if re.search(r"\b(?:for everyone asking|people asking|stop asking|instead of asking|keep asking|everyone asking)\b", normalized):
+        return None
+    if re.search(r"\b(?:bring back|open the queue|ban gta saves)\b", normalized) and "?" not in text:
+        return None
+    if context_matching:
+        normalized = re.sub(r"\b(?:que|queu)\b", "queue", normalized)
+        normalized = re.sub(r"\b(?:priorty|prioriy|prior)\b", "priority", normalized)
+        normalized = re.sub(r"\bgarlicsave\b", "garlicsaves", normalized)
+        normalized = re.sub(r"\btmr\b", "tomorrow", normalized)
+        if (re.search(r"\b(?:how|where|can i|link)\b", normalized)
+                and re.search(r"\b(?:priority|queue bypass)\b", normalized)
+                and re.search(r"\b(?:buy|get|pay|purchase|link|url)\b", normalized)
+                and not re.search(r"\b(?:mail|shipping|delivery)\b", normalized)):
+            return "priority"
+        if re.search(r"\b(?:been encrypting|been decrypting|been resigning)\b", normalized) and re.search(
+                r"\b(?:what's going on|whats going on|why|stuck|minutes|mins)\b", normalized):
+            return "service"
     for intent, phrases in (("service", service_triggers), ("priority", priority_triggers)):
         if any(normalize(t) and (" " + normalize(t) + " ") in normalized for t in phrases):
             return intent
@@ -259,44 +288,91 @@ def next_response(settings, stats):
     return response_card(settings, variant, stats)
 
 
+async def cached_status(settings):
+    global _cached_status
+    async with _status_lock:
+        now = time.monotonic()
+        if _cached_status is not None and now - _cached_status[0] < settings["status_cache_seconds"]:
+            return _cached_status[1]
+        result = await fetch_status()
+        _cached_status = (time.monotonic(), result)
+        return result
+
+
+def channel_allowed(message, settings):
+    channel = message.channel.id
+    parent = getattr(message.channel, "parent_id", None)
+    ids = {channel, parent}
+    return (not ids.intersection(settings["excluded_channels"])
+            and (not settings["allowed_channels"] or bool(ids.intersection(settings["allowed_channels"]))))
+
+
+def followup_intent(text, previous):
+    value = normalize(text)
+    if previous and re.fullmatch(r"(?:where (?:do|can) i (?:pay|buy|get it)(?: ion see it)?|where you buy it at(?: ion see it)?)", value):
+        return "priority"
+    if previous in ("service", "free", "reopening") and re.fullmatch(
+            r"(?:why (?:is it )?down|is there a chance it gets fixed (?:tmr|tomorrow|today)(?: or today)?|when (?:will it|is it going to) (?:be fixed|come back))", value):
+        return "reopening" if previous in ("free", "reopening") else "service"
+    return None
+
+
 async def respond(message, text):
     settings = load()
-    if not settings["enabled"]:
+    if not settings["enabled"] or not channel_allowed(message, settings):
         return False
     intent = match_key(text, settings["triggers"], settings["context_matching"], settings["reopening_triggers"],
                        settings["service_triggers"], settings["priority_triggers"])
+    now = time.monotonic()
+    channel = message.channel.id
+    actor = (channel, message.author.id)
+    previous = _context.get(actor)
+    if intent is None and settings["context_matching"] and previous and now - previous[0] < settings["followup_seconds"]:
+        intent = followup_intent(text, previous[1])
     if intent is None:
         return False
-    now = time.monotonic()
-    key = (message.channel.id, message.author.id, intent)
-    if now - _last.get(key, float("-inf")) < settings["cooldown"]:
+    _context[actor] = (now, intent)
+    key = (*actor, intent)
+    for cache in (_last, _channel_last, _card_last):
+        for old in list(cache):
+            if now - cache[old] > 3600:
+                del cache[old]
+    for old in list(_context):
+        if now - _context[old][0] > 3600:
+            del _context[old]
+    if (now - _last.get(key, float("-inf")) < settings["cooldown"]
+            or now - _channel_last.get(channel, float("-inf")) < settings["channel_cooldown"]):
         return True
     _last[key] = now
-    if len(_last) > 2048:
-        for key in list(_last):
-            if now - _last[key] > 3600:
-                del _last[key]
+    _channel_last[channel] = now
     if intent == "priority":
         from .support import priority_card
 
-        await reply_card(message, priority_card(), mention_author=True,
-                         allowed_mentions=discord.AllowedMentions(everyone=False, roles=False,
-                                                                  users=[message.author], replied_user=True))
+        await send_once(message, priority_card(), "priority", settings, now)
         return True
-    result = await fetch_status()
-    mentions = discord.AllowedMentions(everyone=False, roles=False, users=[message.author], replied_user=True)
+    result = await cached_status(settings)
     if result.ok and result.stats.get("free_queue_closed") is True:
         view = (status_card(result) if intent == "service" else reopening_card(settings)
                 if intent == "reopening" else next_response(settings, result.stats))
-        await reply_card(message, view, mention_author=True, allowed_mentions=mentions)
+        await send_once(message, view, intent if intent in ("service", "reopening") else "free", settings, now)
     elif result.ok and result.stats.get("free_queue_closed") is not False:
-        await reply_card(message, card("Queue status unavailable",
+        await send_once(message, card("Queue status unavailable",
                                        "GarlicSaves responded, but free queue availability could not be confirmed.",
                                        color=Colors.WARN, links=[Link("Live stats", config.STATUS_URL)]),
-                         mention_author=True, allowed_mentions=mentions)
+                         "unknown", settings, now)
     else:
-        await reply_card(message, status_card(result), mention_author=True, allowed_mentions=mentions)
+        await send_once(message, status_card(result), "status", settings, now)
     return True
+
+
+async def send_once(message, view, kind, settings, now):
+    key = (message.channel.id, kind)
+    if now - _card_last.get(key, float("-inf")) < settings["duplicate_cooldown"]:
+        return
+    _card_last[key] = now
+    await reply_card(message, view, mention_author=True,
+                     allowed_mentions=discord.AllowedMentions(everyone=False, roles=False,
+                                                              users=[message.author], replied_user=True))
 
 
 def edit_setting(field, value):
@@ -325,11 +401,16 @@ def edit_setting(field, value):
         if not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
             raise ValueError()
         settings[field] = value
-    elif field == "cooldown":
+    elif field in ("cooldown", "channel_cooldown", "duplicate_cooldown", "status_cache_seconds", "followup_seconds"):
         seconds = int(value)
         if not 0 <= seconds <= 3600:
             raise ValueError()
         settings[field] = seconds
+    elif field in ("allowed_channels", "excluded_channels"):
+        ids = [item.strip() for item in value.split(",") if item.strip()]
+        if len(ids) > 100 or any(not re.fullmatch(r"[1-9][0-9]{16,19}", item) for item in ids):
+            raise ValueError()
+        settings[field] = list(dict.fromkeys(map(int, ids)))
     elif base_field in ("enabled", "context_matching"):
         if value.lower() not in ("true", "false"):
             raise ValueError()
