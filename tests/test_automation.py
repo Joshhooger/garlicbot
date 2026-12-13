@@ -1,4 +1,7 @@
+import os
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from garlicbot import autoresponse
 
@@ -45,3 +48,31 @@ class AutoResponseTests(unittest.TestCase):
         self.assertIsNone(autoresponse.match_key("free shipping", []))
         self.assertIsNone(autoresponse.match_key("eta for free games", []))
         self.assertIsNone(autoresponse.match_key("free", [], False))
+
+
+class EditorAccessTests(unittest.TestCase):
+    def test_owner_and_delegated_access(self):
+        owner = 123456789012345678
+        editor = 234567890123456789
+        with patch.dict(os.environ, {"GARLICBOT_PRIMARY_OWNER_ID": str(owner)}, clear=False):
+            settings = dict(autoresponse.DEFAULTS)
+            with patch.object(autoresponse, "load", return_value=settings), patch.object(autoresponse, "save"):
+                interaction = SimpleNamespace(guild=None, user=SimpleNamespace(id=owner))
+                self.assertTrue(autoresponse.editor_authorized(interaction, owner_only=True))
+                interaction.user.id = editor
+                self.assertFalse(autoresponse.editor_authorized(interaction))
+                autoresponse.change_access(str(editor), True)
+                self.assertTrue(autoresponse.editor_authorized(interaction))
+                self.assertFalse(autoresponse.editor_authorized(interaction, owner_only=True))
+                self.assertFalse(autoresponse.editor_authorized(interaction, actor=owner))
+                interaction.guild = object()
+                self.assertFalse(autoresponse.editor_authorized(interaction))
+                interaction.guild = None
+                autoresponse.change_access(str(editor), False)
+                self.assertFalse(autoresponse.editor_authorized(interaction))
+                with self.assertRaises(ValueError):
+                    autoresponse.change_access(str(owner), False)
+                with self.assertRaises(ValueError):
+                    autoresponse.edit_setting("editor_ids", str(editor))
+                with self.assertRaises(ValueError):
+                    autoresponse.reset_setting("editor_ids")
