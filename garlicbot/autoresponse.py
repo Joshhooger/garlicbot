@@ -183,6 +183,9 @@ def normalize(text):
 
 def match_key(text, triggers, context_matching=True, reopening_triggers=None, service_triggers=(), priority_triggers=()):
     normalized = " " + normalize(text) + " "
+    # Refund and billing discussions need staff assistance, not sales cards.
+    if re.search(r"\b(?:refund\w*|chargeback\w*|pirate a paid service|paid cooldown|paid coldown)\b", normalized):
+        return None
     if re.search(r"\b(?:for everyone asking|people asking|stop asking|instead of asking|keep asking|everyone asking)\b", normalized):
         return None
     if re.search(r"\b(?:bring back|open the queue|ban gta saves)\b", normalized) and "?" not in text:
@@ -192,7 +195,7 @@ def match_key(text, triggers, context_matching=True, reopening_triggers=None, se
         normalized = re.sub(r"\b(?:priorty|prioriy|prior)\b", "priority", normalized)
         normalized = re.sub(r"\bgarlicsave\b", "garlicsaves", normalized)
         normalized = re.sub(r"\btmr\b", "tomorrow", normalized)
-        if (re.search(r"\b(?:how|where|can i|link)\b", normalized)
+        if (re.search(r"^\s*(?:(?:hey|bro|yo|please|guys)\s+)*(?:how|where|can i|link)\b", normalized)
                 and re.search(r"\b(?:priority|queue bypass)\b", normalized)
                 and re.search(r"\b(?:buy|get|pay|purchase|link|url)\b", normalized)
                 and not re.search(r"\b(?:mail|shipping|delivery)\b", normalized)):
