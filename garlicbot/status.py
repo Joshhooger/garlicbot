@@ -15,7 +15,7 @@ from .ui import Colors, Link, card, escape, fields
 
 FETCH_TIMEOUT = 15
 
-DEFAULT_CLOSED_MESSAGE = "The free queue is temporarily closed due to high demand. Priority remains available."
+DEFAULT_CLOSED_MESSAGE = "The free queue is currently suspended until further notice. Priority remains available."
 CLOSED_MESSAGE_FILE = Path(os.environ.get(
     "GARLICBOT_QUEUE_MESSAGE_FILE", "~/.garlicbot_queue_message.txt")).expanduser()
 
