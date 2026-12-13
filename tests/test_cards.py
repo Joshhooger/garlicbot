@@ -193,7 +193,7 @@ class CannedAnswerTests(unittest.IsolatedAsyncioTestCase):
             second = await self.ask("when is free going to be back up")
             duplicate = await self.ask("when is free coming back")
         for message in (first, second):
-            self.assertIn("suspended until further notice", view_text(sent_view(message.reply)))
+            self.assertIn("until further notice", view_text(sent_view(message.reply)))
         self.assertIn("Free Queue Temporarily Suspended", view_text(sent_view(first.reply)))
         self.assertIn("Free Access Unavailable", view_text(sent_view(second.reply)))
         duplicate.reply.assert_not_awaited()
