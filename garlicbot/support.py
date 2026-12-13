@@ -66,11 +66,13 @@ def latest_release_requested(text: str) -> bool:
 
 def priority_card():
     return card(
-        "GarlicSaves Priority 👑",
-        "Spend less time waiting with priority access to the GarlicSaves queue.",
-        "Priority does not fix network or save errors.",
+        "👑 GarlicSaves Priority",
+        "Spend less time waiting and more time playing.",
+        SEP,
+        "⚡ **Faster queue access**\n⭐ **Dedicated Priority queue**\n❤️ **Support GarlicSaves**",
+        SEP,
         color=0xD4AF37,
-        links=[Link("Get Priority", config.PRIORITY_URL, "⚡")],
+        links=[Link("Get Priority", config.PRIORITY_URL, "👑")],
     )
 
 
