@@ -2,15 +2,51 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import tempfile
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import aiohttp
 
 from . import config
-from .ui import SEP, Colors, Link, card, fields
+from .ui import SEP, Colors, Link, card, escape, fields
 
 FETCH_TIMEOUT = 15
+
+DEFAULT_CLOSED_MESSAGE = "The free queue is temporarily closed due to high demand. Priority remains available."
+CLOSED_MESSAGE_FILE = Path(os.environ.get(
+    "GARLICBOT_QUEUE_MESSAGE_FILE", "~/.garlicbot_queue_message.txt")).expanduser()
+
+
+def closed_message() -> str:
+    try:
+        value = CLOSED_MESSAGE_FILE.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return DEFAULT_CLOSED_MESSAGE
+    return value if 0 < len(value) <= 500 else DEFAULT_CLOSED_MESSAGE
+
+
+def save_closed_message(value: str) -> None:
+    value = value.strip()
+    if not 0 < len(value) <= 500:
+        raise ValueError("Message must be 1 to 500 characters.")
+    CLOSED_MESSAGE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                     dir=CLOSED_MESSAGE_FILE.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            handle.write(value)
+        except BaseException:
+            handle.close()
+            temporary.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(temporary, CLOSED_MESSAGE_FILE)
+    finally:
+        temporary.unlink(missing_ok=True)
+
 
 
 @dataclass
@@ -58,7 +94,7 @@ def assessment(stats: dict, ppr_delay: bool = False) -> str:
             "Do not keep resubmitting; it adds more load and does not move you ahead. Priority is typically faster."
         )
     if stats.get("free_queue_closed") is True:
-        return "GarlicSaves closed the free queue for now because it is full. Priority is typically faster."
+        return escape(closed_message())
     if free_queue >= 100:
         return "The free queue is very high, so free jobs may be delayed. Priority is typically faster."
     if workers == 0:
