@@ -24,20 +24,23 @@ DEFAULTS = {
                  "garlic isn't working", "garlicsaves isn't working", "free alternative",
                  "another way to decrypt saves"],
     "title": "GarlicSaves - Queue Notice",
-    "message": "Suspended until further notice",
+    "message": "Free access is suspended until further notice.",
     "color": "#E67E22",
     "button": "Get Priority",
     "url": config.PRIORITY_URL,
     "cooldown": 30,
     "context_matching": True,
     "variant2_title": "GarlicSaves - Queue Notice",
-    "variant2_message": "Suspended until further notice",
+    "variant2_message": "Free access is suspended until further notice.",
     "variant2_color": "#E67E22",
     "variant2_button": "Get Priority",
     "variant2_url": config.PRIORITY_URL,
     "variant2_enabled": False,
     "reopening_title": "GarlicSaves - Free Queue",
-    "reopening_message": "No ETA yet for the free queue. You can still process your saves with Priority in the meantime.",
+    "reopening_message": "You can still process your saves with Priority.",
+    "reopening_eta": "No ETA yet",
+    "notice_stats_button": "Live stats",
+    "notice_stats_url": config.STATUS_URL,
     "reopening_color": "#5865F2",
     "reopening_button": "Get Priority",
     "reopening_url": config.PRIORITY_URL,
@@ -96,6 +99,12 @@ def load():
                 data["reopening_title"] = DEFAULTS["reopening_title"]
             if data.get("reopening_message") == ("There is currently no confirmed date for the free queue to return.\n"
                                                   "Priority remains available in the meantime."):
+                data["reopening_message"] = DEFAULTS["reopening_message"]
+            for field in ("message", "variant2_message"):
+                if data.get(field) == "Suspended until further notice":
+                    data[field] = DEFAULTS[field]
+            if data.get("reopening_message") == ("No ETA yet for the free queue. "
+                                                  "You can still process your saves with Priority in the meantime."):
                 data["reopening_message"] = DEFAULTS["reopening_message"]
             return {**DEFAULTS, **data}
     except (OSError, ValueError):
@@ -180,22 +189,29 @@ def linked_title(title, url):
     return title.replace("GarlicSaves", f"[GarlicSaves]({url})", 1) if "GarlicSaves" in title else title
 
 
+def count_label(stats, key):
+    value = stats.get(key)
+    return str(value) if type(value) is int and value >= 0 else "Unknown"
+
+
 def response_card(settings, variant=1, stats=None):
     prefix = "variant2_" if variant == 2 else ""
     stats = stats or {}
-    count = stats.get("priority_queued")
-    priority = str(count) if type(count) is int and count >= 0 else "Unknown"
+    queue = f"🔴 **Free queue:** Suspended · ⭐ **Priority queue:** {count_label(stats, 'priority_queued')}"
+    metrics = f"**Workers:** {count_label(stats, 'workers_online')} · **Users:** {count_label(stats, 'online_now')}"
     message = settings[prefix + "message"].replace("\n\n", "\n")
-    waiting = f"{priority} waiting" if priority != "Unknown" else "count unavailable"
-    queue = f"🔴 **Free:** {message}\n⭐ **Priority:** Available · {waiting}"
-    return card(linked_title(settings[prefix + "title"], settings[prefix + "url"]), queue,
-                color=int(settings[prefix + "color"][1:], 16),
-                links=[Link(settings[prefix + "button"], settings[prefix + "url"], "⚡")])
+    return card(linked_title(settings[prefix + "title"], settings[prefix + "url"]), queue + "\n" + metrics,
+                message, color=int(settings[prefix + "color"][1:], 16),
+                links=[Link(settings["notice_stats_button"], settings["notice_stats_url"], "📊"),
+                       Link(settings[prefix + "button"], settings[prefix + "url"], "⚡")])
 
 
 def reopening_card(settings):
-    return card(linked_title(settings["reopening_title"], settings["reopening_url"]), settings["reopening_message"],
-                color=int(settings["reopening_color"][1:], 16),
+    summary = ("🔴 **Status:** Suspended\n"
+               f"🕒 **Reopening:** {settings['reopening_eta']}\n"
+               "⭐ **Priority:** Available")
+    return card(linked_title(settings["reopening_title"], settings["reopening_url"]), summary,
+                settings["reopening_message"], color=int(settings["reopening_color"][1:], 16),
                 links=[Link(settings["reopening_button"], settings["reopening_url"], "⚡")])
 
 
@@ -265,6 +281,10 @@ def register(bot):
         if field in ("queue_priority_button", "queue_priority_url", "queue_outage_title", "queue_unreachable_title",
                      "queue_outage_message", "queue_outage_color", "queue_unreachable_color"):
             base_field = field.rsplit("_", 1)[-1]
+        if field in ("notice_stats_button", "notice_stats_url"):
+            base_field = field.rsplit("_", 1)[-1]
+        if field == "reopening_eta":
+            base_field = "message"
         try:
             if field not in DEFAULTS:
                 raise ValueError()
