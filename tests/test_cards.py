@@ -7,8 +7,8 @@ import discord
 
 from fakes import bot_user, sent_view
 from fakes import message as fake_message
+from garlicbot import autoresponse, chat, playstation_errors, support
 from garlicbot import bot as garlicbot
-from garlicbot import chat, playstation_errors, support
 from garlicbot.status import StatusResult, assessment, status_card
 from garlicbot.ui import (
     SEP,
@@ -32,12 +32,12 @@ class CardTests(unittest.TestCase):
     def test_card_layout(self):
         view = card("Title", "First", SEP, SEP, "Second", None, "", color=Colors.OK,
                     footer="Footer", links=[Link("Site", "https://garlicsaves.com", "🧄")])
-        self.assertEqual(view_text(view), "### Title\nFirst\nSecond\n-# Footer")
+        self.assertEqual(view_text(view), "### Title\nFirst\nSecond")
         self.assertEqual(view_color(view), Colors.OK)
         self.assertEqual(view_links(view), ["https://garlicsaves.com"])
         container = view.children[0]
         separators = [item for item in container.children if isinstance(item, discord.ui.Separator)]
-        self.assertEqual(len(separators), 2)  # one doubled SEP collapsed + the hidden footer gap
+        self.assertEqual(len(separators), 1)  # one doubled SEP collapsed, no footer gap
         self.assertIsNone(view.timeout)
         payload = view.to_components()
         self.assertEqual(payload[0]["type"], 17)  # container
@@ -47,7 +47,7 @@ class CardTests(unittest.TestCase):
         text = view_text(view)
         self.assertLessEqual(len(text.replace("\n", "")), TEXT_LIMIT)
         self.assertIn("…", text)
-        self.assertTrue(text.endswith("-# kept"))
+        self.assertNotIn("-# kept", text)
 
     def test_thumbnail_goes_in_a_section(self):
         view = card("Welcome", "Hi", thumbnail="https://cdn.discordapp.com/avatar.png")
@@ -65,9 +65,9 @@ class StatusTests(unittest.TestCase):
     def test_online(self):
         view = status_card(StatusResult(True, 0.31, 200, ONLINE))
         text = view_text(view)
-        self.assertIn("GarlicSaves is online", text)
-        self.assertIn("**Free queue:** 42/500", text)
-        self.assertIn("**Workers online:** 30", text)
+        self.assertIn("[GarlicSaves](https://garlicsaves.com) is online", text)
+        self.assertIn("**Free queue:** 42 (open)", text)
+        self.assertIn("**Workers:** 30", text)
         self.assertIn("Free jobs are processing", text)
         self.assertEqual(view_color(view), Colors.OK)
         self.assertIn("https://garlicsaves.com/donate/priority", view_links(view))
@@ -75,9 +75,9 @@ class StatusTests(unittest.TestCase):
     def test_busy_and_closed_queue(self):
         stats = dict(ONLINE, free_queued=510, free_queue_closed=True)
         view = status_card(StatusResult(True, 0.5, 200, stats))
-        self.assertIn("510/500 (closed)", view_text(view))
-        self.assertIn("closed the free queue", view_text(view))
-        self.assertEqual(view_color(view), Colors.WARN)
+        self.assertIn("510 (closed)", view_text(view))
+        self.assertIn("suspended until further notice", view_text(view))
+        self.assertEqual(view_color(view), Colors.OK)
         self.assertIn("very high", assessment(dict(ONLINE, free_queued=150)))
         self.assertIn("No volunteer workers", assessment(dict(ONLINE, workers_online=0)))
 
@@ -94,7 +94,7 @@ class StatusTests(unittest.TestCase):
 
     def test_bad_numbers_do_not_crash(self):
         stats = {"free_queued": "lots", "workers_online": None, "stats": "nope"}
-        self.assertIn("**Free queue:** 0/500", view_text(status_card(StatusResult(True, 0.1, 200, stats))))
+        self.assertIn("**Free queue:** 0 (high demand)", view_text(status_card(StatusResult(True, 0.1, 200, stats))))
 
 
 class PlayStationErrorTests(unittest.TestCase):
@@ -141,6 +141,14 @@ class CannedAnswerTests(unittest.IsolatedAsyncioTestCase):
             (garlicbot.tickets, "open_ticket", AsyncMock(return_value=False)),
             (garlicbot, "_mention_cooldowns", {}),
             (garlicbot, "fetch_status", AsyncMock(return_value=StatusResult(True, 0.2, 200, ONLINE))),
+            (autoresponse, "fetch_status", AsyncMock(return_value=StatusResult(True, 0.2, 200, dict(ONLINE, free_queue_closed=False)))),
+            (autoresponse, "load", lambda: dict(autoresponse.DEFAULTS, channel_cooldown=0, status_cache_seconds=0)),
+            (autoresponse, "_channel_last", {}),
+            (autoresponse, "_card_last", {}),
+            (autoresponse, "_context", {}),
+            (autoresponse, "_cached_status", None),
+            (autoresponse, "_last", {}),
+            (autoresponse, "_next_variant", 1),
             (chat, "reply", AsyncMock()),
         ):
             replacement = patch.object(target, name, value)
@@ -158,8 +166,8 @@ class CannedAnswerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_each_canned_answer_is_a_card(self):
         cases = {
-            "how do i get priority?": "Priority Queue",
-            "is garlicsaves down?": "GarlicSaves is online",
+            "how do i get priority?": "👑 GarlicSaves Priority",
+            "is garlicsaves down?": "[GarlicSaves](https://garlicsaves.com) is online",
             "my ppr is stuck in the queue": "Delayed PPR",
             "it says invalid api": "Outdated GarlicTransfer",
             "ps5 not found after update": "Windows network setup",
@@ -168,7 +176,79 @@ class CannedAnswerTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(text=text):
                 message = await self.ask(text)
                 self.assertIn(expected, view_text(sent_view(message.reply)))
-                self.assertEqual(message.reply.await_args.kwargs["allowed_mentions"].to_dict(), {"parse": []})
+                options = message.reply.await_args.kwargs
+                if text in ("is garlicsaves down?", "how do i get priority?"):
+                    self.assertTrue(options["mention_author"])
+                    self.assertEqual(options["allowed_mentions"].users, [message.author])
+                    self.assertFalse(options["allowed_mentions"].everyone)
+                    self.assertFalse(options["allowed_mentions"].roles)
+                else:
+                    self.assertEqual(options["allowed_mentions"].to_dict(), {"parse": []})
+
+    async def test_closed_queue_and_outage(self):
+        with patch.object(autoresponse, "fetch_status", AsyncMock(return_value=StatusResult(
+                True, 0.2, 200, dict(ONLINE, free_queue_closed=True)))):
+            message = await self.ask("when is the free queue coming back?")
+        self.assertIn("No ETA yet", view_text(sent_view(message.reply)))
+        autoresponse._last.clear()
+        with patch.object(autoresponse, "fetch_status", AsyncMock(return_value=StatusResult(False, 0.2, 503))):
+            message = await self.ask("garlic is downed")
+        view = sent_view(message.reply)
+        self.assertIn("HTTP 503", view_text(view))
+        self.assertNotIn("https://garlicsaves.com/donate/priority", view_links(view))
+
+    async def test_separate_questions_and_duplicate_cooldown(self):
+        with patch.object(autoresponse, "fetch_status", AsyncMock(return_value=StatusResult(
+                True, 0.2, 200, dict(ONLINE, free_queue_closed=True)))) as fetch:
+            first = await self.ask("is garlic down")
+            second = await self.ask("when is free going to be back up")
+            duplicate = await self.ask("when is free coming back")
+        view = sent_view(first.reply)
+        self.assertEqual(view_text(view), view_text(status_card(StatusResult(
+            True, 0.2, 200, dict(ONLINE, free_queue_closed=True)))))
+        self.assertEqual(view_color(view), Colors.OK)
+        view = sent_view(second.reply)
+        self.assertIn("[GarlicSaves](https://garlicsaves.com/donate/priority) - Free Queue", view_text(view))
+        self.assertIn("No ETA yet", view_text(view))
+        self.assertEqual(view_color(view), 0x5865F2)
+        for message in (first, second):
+            self.assertTrue(message.reply.await_args.kwargs["mention_author"])
+        duplicate.reply.assert_not_awaited()
+        self.assertEqual(fetch.await_count, 2)
+
+    async def test_free_access_keeps_compact_notice(self):
+        with patch.object(autoresponse, "fetch_status", AsyncMock(return_value=StatusResult(
+                True, 0.2, 200, dict(ONLINE, free_queue_closed=True)))):
+            message = await self.ask("is free up")
+        view = sent_view(message.reply)
+        self.assertIn("Queue Notice", view_text(view))
+        self.assertIn("**Priority queue:** 3", view_text(view))
+        self.assertIn("**Workers:** 30", view_text(view))
+        self.assertIn("**Users:** 1200", view_text(view))
+        self.assertEqual(view_color(view), 0xE67E22)
+
+    async def test_unknown_queue_does_not_promote_priority(self):
+        with patch.object(autoresponse, "fetch_status", AsyncMock(return_value=StatusResult(
+                True, 0.2, 200, {}))):
+            message = await self.ask("is garlic down")
+        view = sent_view(message.reply)
+        self.assertIn("Queue status unavailable", view_text(view))
+        self.assertNotIn("https://garlicsaves.com/donate/priority", view_links(view))
+
+    async def test_channel_cooldown_and_cache(self):
+        settings = dict(autoresponse.DEFAULTS)
+        with patch.object(autoresponse, "load", return_value=settings), patch.object(
+                autoresponse, "fetch_status", AsyncMock(return_value=StatusResult(
+                    True, 0.2, 200, dict(ONLINE, free_queue_closed=True)))) as fetch:
+            first = await self.ask("is garlic down")
+            second = await self.ask("when is free coming back")
+            second.reply.assert_not_awaited()
+            self.assertIsNotNone(first.reply.await_args)
+            self.assertEqual(fetch.await_count, 1)
+            autoresponse._channel_last.clear()
+            third = await self.ask("when is free coming back")
+            self.assertIn("No ETA yet", view_text(sent_view(third.reply)))
+            self.assertEqual(fetch.await_count, 1)
 
     async def test_latest_release_needs_a_mention(self):
         message = await self.ask("<@222> where do i download the latest garlictransfer?", mention=True)

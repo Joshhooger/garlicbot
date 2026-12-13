@@ -120,7 +120,7 @@ def card(
     """
     title = "### " + _clip(title, TITLE_LIMIT)
     strings = [block for block in blocks if isinstance(block, str) and block]
-    fitted = iter(_fit([title, *strings, *([subtext(footer)] if footer else [])]))
+    fitted = iter(_fit([title, *strings]))
     title = next(fitted)
 
     container = ui.Container(accent_color=color)
@@ -156,9 +156,6 @@ def card(
         container.add_item(row)
     if actions:
         container.add_item(ui.ActionRow(*actions))
-    if footer:
-        container.add_item(ui.Separator(visible=False))
-        container.add_item(ui.TextDisplay(next(fitted)))
 
     layout = view if view is not None else ui.LayoutView(timeout=None)
     layout.add_item(container)

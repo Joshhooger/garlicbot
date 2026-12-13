@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 from .config import GT_ERROR_CODES_FILE as CATALOGUE_FILE
+
 DEFAULT_OVERRIDES = Path.home() / ".config" / "garlicbot" / "gt-error-overrides.json"
 CODE_PATTERN = re.compile(r"GT-[A-Z]{2,10}-[0-9]{3}\Z", re.IGNORECASE | re.ASCII)
 TEXT_LIMITS = {"title": 100, "meaning": 500, "recovery": 700, "troubleshooting": 500}

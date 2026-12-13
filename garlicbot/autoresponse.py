@@ -1,0 +1,543 @@
+"""Editable, owner-managed automatic queue responses."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import tempfile
+import time
+from pathlib import Path
+
+import discord
+from discord import app_commands
+
+from . import config
+from .status import fetch_status, status_card
+from .ui import Colors, Link, card, reply_card
+
+FILE = Path(os.environ.get("GARLICBOT_AUTORESPONSE_FILE", "~/.garlicbot_autoresponse.json")).expanduser()
+DEFAULTS = {
+    "enabled": True,
+    "editor_ids": [],
+    "triggers": ["free queue", "free processing", "free decrypt", "decrypt for free",
+                 "garlic is down", "garlic down", "garlicsaves is down", "garlicsaves down",
+                 "garlic isn't working", "garlicsaves isn't working", "free alternative",
+                 "another way to decrypt saves"],
+    "title": "GarlicSaves - Queue Notice",
+    "message": "Free access is suspended until further notice.",
+    "color": "#E67E22",
+    "button": "Get Priority",
+    "url": config.PRIORITY_URL,
+    "cooldown": 30,
+    "channel_cooldown": 15,
+    "duplicate_cooldown": 60,
+    "status_cache_seconds": 10,
+    "allowed_channels": [],
+    "excluded_channels": [],
+    "followup_seconds": 90,
+    "context_matching": True,
+    "variant2_title": "GarlicSaves - Queue Notice",
+    "variant2_message": "Free access is suspended until further notice.",
+    "variant2_color": "#E67E22",
+    "variant2_button": "Get Priority",
+    "variant2_url": config.PRIORITY_URL,
+    "variant2_enabled": False,
+    "reopening_title": "GarlicSaves - Free Queue",
+    "reopening_message": "You can still process your saves with Priority.",
+    "reopening_eta": "No ETA yet",
+    "notice_stats_button": "Live stats",
+    "notice_stats_url": config.STATUS_URL,
+    "reopening_color": "#5865F2",
+    "reopening_button": "Get Priority",
+    "reopening_url": config.PRIORITY_URL,
+    "service_triggers": [],
+    "priority_triggers": [],
+    "priority_title": "👑 GarlicSaves Priority",
+    "priority_message": "Get access to the Priority queue for faster save processing.",
+    "priority_details": "⚡ **Faster queue access**\n⭐ **Dedicated Priority queue**\n❤️ **Support GarlicSaves**",
+    "priority_color": "#D4AF37",
+    "priority_button": "Get Priority",
+    "priority_url": config.PRIORITY_URL,
+    "queue_title": f"[GarlicSaves]({config.SITE_URL}) is online",
+    "queue_message": "",
+    "queue_color": "#57F287",
+    "queue_button": "Live stats",
+    "queue_url": config.STATUS_URL,
+    "queue_priority_button": "Get Priority",
+    "queue_priority_url": config.PRIORITY_URL,
+    "queue_outage_title": f"[GarlicSaves]({config.SITE_URL}) may be having issues",
+    "queue_unreachable_title": f"[GarlicSaves]({config.SITE_URL}) is unreachable",
+    "queue_outage_message": "",
+    "queue_outage_color": "#FEE75C",
+    "queue_unreachable_color": "#ED4245",
+    "reopening_triggers": ["when is free going to be back", "when will free reopen", "any eta for the free queue"],
+}
+_last: dict[tuple[int, int, str], float] = {}
+_next_variant = 1
+_channel_last = {}
+_card_last = {}
+_context = {}
+_cached_status = None
+_status_lock = asyncio.Lock()
+
+
+def load():
+    try:
+        data = json.loads(FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            # Upgrade untouched legacy card defaults without replacing owner edits.
+            legacy = {
+                "title": ("GarlicSaves Priority 👑", "Free Queue Temporarily Suspended"),
+                "message": ("Free processing is unavailable until further notice.",
+                            "Free save processing is unavailable until further notice.\n\n"
+                            "Priority processing remains operational.",
+                            "The free queue is currently suspended until further notice.\n\n"
+                            "Priority users can continue processing saves through GarlicSaves.\n\n"
+                            "Priority does not fix network or save errors."),
+                "color": ("#ED4245", "#D4AF37"),
+                "variant2_title": ("⚠️ Free Access Unavailable",),
+                "variant2_message": ("The free queue is suspended until further notice. "
+                                     "You can still process saves with Priority.",),
+                "variant2_color": ("#ED4245",),
+                "variant2_button": ("Continue with Priority",),
+            }
+            if data.get("layout_version") != 2:
+                for key, old_values in legacy.items():
+                    if data.get(key) in old_values:
+                        data[key] = DEFAULTS[key]
+                data["layout_version"] = 2
+            if data.get("reopening_title") == "Free Queue - Reopening":
+                data["reopening_title"] = DEFAULTS["reopening_title"]
+            if data.get("reopening_message") == ("There is currently no confirmed date for the free queue to return.\n"
+                                                  "Priority remains available in the meantime."):
+                data["reopening_message"] = DEFAULTS["reopening_message"]
+            for field in ("message", "variant2_message"):
+                if data.get(field) == "Suspended until further notice":
+                    data[field] = DEFAULTS[field]
+            if data.get("reopening_message") == ("No ETA yet for the free queue. "
+                                                  "You can still process your saves with Priority in the meantime."):
+                data["reopening_message"] = DEFAULTS["reopening_message"]
+            return {**DEFAULTS, **data}
+    except (OSError, ValueError):
+        pass
+    return dict(DEFAULTS)
+
+
+def save(data):
+    FILE.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=FILE.parent, delete=False) as f:
+        path = Path(f.name)
+        try:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        except BaseException:
+            f.close()
+            path.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(path, FILE)
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def primary_owner():
+    # The primary owner is configured by the deployment, not by the editor list.
+    raw = os.environ.get("GARLICBOT_PRIMARY_OWNER_ID", "").strip()
+    if not raw:
+        raw = os.environ.get("GT_DIAGNOSTICS_OWNER_IDS", "").split(",")[0].strip()
+    return int(raw) if re.fullmatch(r"[1-9][0-9]{16,19}", raw) else None
+
+
+def editor_authorized(interaction, actor=None, owner_only=False):
+    owner = primary_owner()
+    if interaction.guild is not None:
+        return False
+    user = interaction.user.id
+    if actor is not None and user != actor:
+        return False
+    return user == owner or (not owner_only and user in load().get("editor_ids", []))
+
+
+def change_access(user_id, add):
+    owner = primary_owner()
+    if owner is None or not re.fullmatch(r"[1-9][0-9]{16,19}", user_id.strip()):
+        raise ValueError("Enter a valid Discord user ID.")
+    user = int(user_id)
+    if user == owner:
+        raise ValueError("The primary owner cannot be added or removed.")
+    settings = load()
+    editors = list(settings.get("editor_ids", []))
+    if add and user not in editors:
+        if len(editors) >= 100:
+            raise ValueError("Maximum of 100 editors.")
+        editors.append(user)
+    elif not add:
+        editors = [item for item in editors if item != user]
+    settings["editor_ids"] = editors
+    save(settings)
+
+
+def normalize(text):
+    return " ".join(re.findall(r"[\w']+", text.casefold().replace("’", "'")))
+
+
+def match_key(text, triggers, context_matching=True, reopening_triggers=None, service_triggers=(), priority_triggers=()):
+    normalized = " " + normalize(text) + " "
+    # Refund and billing discussions need staff assistance, not sales cards.
+    if re.search(r"\b(?:refund\w*|chargeback\w*|pirate a paid service|paid cooldown|paid coldown)\b", normalized):
+        return None
+    if re.search(r"\b(?:for everyone asking|people asking|stop asking|instead of asking|keep asking|everyone asking)\b", normalized):
+        return None
+    if re.search(r"\b(?:bring back|open the queue|ban gta saves)\b", normalized) and "?" not in text:
+        return None
+    if context_matching:
+        normalized = re.sub(r"\b(?:que|queu)\b", "queue", normalized)
+        normalized = re.sub(r"\b(?:priorty|prioriy|prior)\b", "priority", normalized)
+        normalized = re.sub(r"\bgarlicsave\b", "garlicsaves", normalized)
+        normalized = re.sub(r"\btmr\b", "tomorrow", normalized)
+        if (re.search(r"^\s*(?:(?:hey|bro|yo|please|guys)\s+)*(?:how|where|can i|link)\b", normalized)
+                and re.search(r"\b(?:priority|queue bypass)\b", normalized)
+                and re.search(r"\b(?:buy|get|pay|purchase|link|url)\b", normalized)
+                and not re.search(r"\b(?:mail|shipping|delivery)\b", normalized)):
+            return "priority"
+        if re.search(r"\b(?:been encrypting|been decrypting|been resigning)\b", normalized) and re.search(
+                r"\b(?:what's going on|whats going on|why|stuck|minutes|mins)\b", normalized):
+            return "service"
+    for intent, phrases in (("service", service_triggers), ("priority", priority_triggers)):
+        if any(normalize(t) and (" " + normalize(t) + " ") in normalized for t in phrases):
+            return intent
+    if reopening_triggers is None:
+        reopening_triggers = DEFAULTS["reopening_triggers"] if context_matching else []
+    if any(normalize(t) and (" " + normalize(t) + " ") in normalized for t in reopening_triggers):
+        return "reopening"
+    if context_matching:
+        if normalized.strip() == "free":
+            return "free"
+        if re.fullmatch(r"(?:any )?eta (?:for |on )?(?:the )?free(?: queue)?|free(?: queue)? eta", normalized.strip()):
+            return "reopening"
+        if (re.search(r"\bfree\b", normalized)
+                and re.search(r"\b(?:when|eta|how long|what date|what time|any update)\b", normalized)
+                and re.search(r"\b(?:back|return|reopen|open|available|up|queue|resume|working)\b", normalized)
+                and not re.search(r"\b(?:free games?|free nitro|free giveaway|free shipping)\b", normalized)):
+            return "reopening"
+        operations = re.search(
+            r"\b(?:resign(?:e|ing|ed)?|re sign|encrypt(?:ion|ing|ed)?|decrypt(?:ion|ing|ed)?|"
+            r"save processing|save garage|adding saves?|uploading saves?|signing saves?)\b", normalized)
+        unavailable = re.search(
+            r"\b(?:down|downed|offline|unavailable|not working|isn't working|doesn't work|"
+            r"not available|disabled|back up|working again)\b", normalized)
+        if operations and unavailable:
+            return "service"
+        if re.search(r"\b(?:without priority|without paying|no priority|non priority)\b", normalized) and (
+                operations or re.search(r"\b(?:saves?|process|processing|work|working)\b", normalized)):
+            return "free"
+        if re.search(r"\b(?:garlic|garlicsaves|garlic saves)\b", normalized) and re.search(
+                r"\b(?:down|downed|offline|not working|isn't working|back up|unavailable)\b", normalized):
+            return "service"
+        if re.search(r"\bfree\b", normalized) and re.search(
+                r"\b(?:queue|processing|decrypt|decrypting|back up|back|available|working again|"
+                r"open again|reopen|closed|suspended|alternative|up)\b", normalized):
+            # Avoid unrelated free products, giveaways and other casual conversation.
+            if not re.search(r"\b(?:free games?|free nitro|free giveaway|free shipping)\b", normalized):
+                return "free"
+        if re.search(r"\b(?:another|alternative|other)\b", normalized) and re.search(
+                r"\b(?:decrypt|decrypting|resign|resigning)\b", normalized):
+            return "alternative"
+    for trigger in triggers:
+        phrase = normalize(trigger)
+        if phrase and (" " + phrase + " ") in normalized:
+            return "phrase:" + phrase
+    return None
+
+
+def matches(text, triggers, context_matching=True):
+    return match_key(text, triggers, context_matching) is not None
+
+
+def linked_title(title, url):
+    return title.replace("GarlicSaves", f"[GarlicSaves]({url})", 1) if "GarlicSaves" in title else title
+
+
+def count_label(stats, key):
+    value = stats.get(key)
+    return str(value) if type(value) is int and value >= 0 else "Unknown"
+
+
+def response_card(settings, variant=1, stats=None):
+    prefix = "variant2_" if variant == 2 else ""
+    stats = stats or {}
+    queue = f"🔴 **Free queue:** Suspended · ⭐ **Priority queue:** {count_label(stats, 'priority_queued')}"
+    metrics = f"**Workers:** {count_label(stats, 'workers_online')} · **Users:** {count_label(stats, 'online_now')}"
+    message = settings[prefix + "message"].replace("\n\n", "\n")
+    return card(linked_title(settings[prefix + "title"], settings[prefix + "url"]), queue + "\n" + metrics,
+                message, color=int(settings[prefix + "color"][1:], 16),
+                links=[Link(settings["notice_stats_button"], settings["notice_stats_url"], "📊"),
+                       Link(settings[prefix + "button"], settings[prefix + "url"], "⚡")])
+
+
+def reopening_card(settings):
+    summary = ("🔴 **Status:** Suspended\n"
+               f"🕒 **Reopening:** {settings['reopening_eta']}\n"
+               "⭐ **Priority:** Available")
+    return card(linked_title(settings["reopening_title"], settings["reopening_url"]), summary,
+                settings["reopening_message"], color=int(settings["reopening_color"][1:], 16),
+                links=[Link(settings["reopening_button"], settings["reopening_url"], "⚡")])
+
+
+def next_response(settings, stats):
+    global _next_variant
+    variant = _next_variant if settings["variant2_enabled"] else 1
+    _next_variant = 2 if variant == 1 else 1
+    return response_card(settings, variant, stats)
+
+
+async def cached_status(settings):
+    global _cached_status
+    async with _status_lock:
+        now = time.monotonic()
+        if _cached_status is not None and now - _cached_status[0] < settings["status_cache_seconds"]:
+            return _cached_status[1]
+        result = await fetch_status()
+        _cached_status = (time.monotonic(), result)
+        return result
+
+
+def channel_allowed(message, settings):
+    channel = message.channel.id
+    parent = getattr(message.channel, "parent_id", None)
+    ids = {channel, parent}
+    return (not ids.intersection(settings["excluded_channels"])
+            and (not settings["allowed_channels"] or bool(ids.intersection(settings["allowed_channels"]))))
+
+
+def followup_intent(text, previous):
+    value = normalize(text)
+    if previous and re.fullmatch(r"(?:where (?:do|can) i (?:pay|buy|get it)(?: ion see it)?|where you buy it at(?: ion see it)?)", value):
+        return "priority"
+    if previous in ("service", "free", "reopening") and re.fullmatch(
+            r"(?:why (?:is it )?down|is there a chance it gets fixed (?:tmr|tomorrow|today)(?: or today)?|when (?:will it|is it going to) (?:be fixed|come back))", value):
+        return "reopening" if previous in ("free", "reopening") else "service"
+    return None
+
+
+async def respond(message, text):
+    settings = load()
+    if not settings["enabled"] or not channel_allowed(message, settings):
+        return False
+    intent = match_key(text, settings["triggers"], settings["context_matching"], settings["reopening_triggers"],
+                       settings["service_triggers"], settings["priority_triggers"])
+    now = time.monotonic()
+    channel = message.channel.id
+    actor = (channel, message.author.id)
+    previous = _context.get(actor)
+    if intent is None and settings["context_matching"] and previous and now - previous[0] < settings["followup_seconds"]:
+        intent = followup_intent(text, previous[1])
+    if intent is None:
+        return False
+    _context[actor] = (now, intent)
+    key = (*actor, intent)
+    for cache in (_last, _channel_last, _card_last):
+        for old in list(cache):
+            if now - cache[old] > 3600:
+                del cache[old]
+    for old in list(_context):
+        if now - _context[old][0] > 3600:
+            del _context[old]
+    if (now - _last.get(key, float("-inf")) < settings["cooldown"]
+            or now - _channel_last.get(channel, float("-inf")) < settings["channel_cooldown"]):
+        return True
+    _last[key] = now
+    _channel_last[channel] = now
+    if intent == "priority":
+        from .support import priority_card
+
+        await send_once(message, priority_card(), "priority", settings, now)
+        return True
+    result = await cached_status(settings)
+    if result.ok and result.stats.get("free_queue_closed") is True:
+        view = (status_card(result) if intent == "service" else reopening_card(settings)
+                if intent == "reopening" else next_response(settings, result.stats))
+        await send_once(message, view, intent if intent in ("service", "reopening") else "free", settings, now)
+    elif result.ok and result.stats.get("free_queue_closed") is not False:
+        await send_once(message, card("Queue status unavailable",
+                                       "GarlicSaves responded, but free queue availability could not be confirmed.",
+                                       color=Colors.WARN, links=[Link("Live stats", config.STATUS_URL)]),
+                         "unknown", settings, now)
+    else:
+        await send_once(message, status_card(result), "status", settings, now)
+    return True
+
+
+async def send_once(message, view, kind, settings, now):
+    key = (message.channel.id, kind)
+    if now - _card_last.get(key, float("-inf")) < settings["duplicate_cooldown"]:
+        return
+    _card_last[key] = now
+    await reply_card(message, view, mention_author=True,
+                     allowed_mentions=discord.AllowedMentions(everyone=False, roles=False,
+                                                              users=[message.author], replied_user=True))
+
+
+def edit_setting(field, value):
+    settings = load()
+    value = value.strip()
+    base_field = field.removeprefix("variant2_").removeprefix("reopening_").removeprefix("priority_").removeprefix("queue_")
+    if field in ("queue_priority_button", "queue_priority_url", "queue_outage_title", "queue_unreachable_title",
+                 "queue_outage_message", "queue_outage_color", "queue_unreachable_color"):
+        base_field = field.rsplit("_", 1)[-1]
+    if field in ("notice_stats_button", "notice_stats_url"):
+        base_field = field.rsplit("_", 1)[-1]
+    if field == "reopening_eta":
+        base_field = "message"
+    if field not in DEFAULTS or field == "editor_ids":
+        raise ValueError()
+    if field.startswith("variant2_") and base_field not in ("title", "message", "color", "button", "url", "enabled"):
+        raise ValueError()
+    if field.startswith("reopening_") and base_field not in ("title", "message", "color", "button", "url", "triggers"):
+        raise ValueError()
+    if field in ("triggers", "reopening_triggers", "service_triggers", "priority_triggers"):
+        phrases = list(dict.fromkeys(t.strip() for t in value.split(",") if t.strip()))
+        if len(phrases) > 50 or any(len(t) > 120 or not normalize(t) for t in phrases):
+            raise ValueError()
+        settings[field] = phrases
+    elif base_field == "color":
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+            raise ValueError()
+        settings[field] = value
+    elif field in ("cooldown", "channel_cooldown", "duplicate_cooldown", "status_cache_seconds", "followup_seconds"):
+        seconds = int(value)
+        if not 0 <= seconds <= 3600:
+            raise ValueError()
+        settings[field] = seconds
+    elif field in ("allowed_channels", "excluded_channels"):
+        ids = [item.strip() for item in value.split(",") if item.strip()]
+        if len(ids) > 100 or any(not re.fullmatch(r"[1-9][0-9]{16,19}", item) for item in ids):
+            raise ValueError()
+        settings[field] = list(dict.fromkeys(map(int, ids)))
+    elif base_field in ("enabled", "context_matching"):
+        if value.lower() not in ("true", "false"):
+            raise ValueError()
+        settings[field] = value.lower() == "true"
+    elif base_field in ("title", "message", "button", "url", "details"):
+        limits = {"title": 200, "message": 3000, "button": 80, "url": 512, "details": 3000}
+        if not (0 if base_field in ("message", "details") and field.startswith(("queue_", "priority_")) else 1) <= len(value) <= limits[base_field]:
+            raise ValueError()
+        if base_field == "url" and not re.fullmatch(r"https://[^\s]+", value):
+            raise ValueError()
+        settings[field] = value
+    else:
+        raise ValueError()
+    save(settings)
+
+
+def reset_setting(field):
+    if field not in DEFAULTS or field == "editor_ids":
+        raise ValueError("Unknown setting.")
+    settings = load()
+    settings[field] = DEFAULTS[field]
+    save(settings)
+
+
+def register(bot):
+    group = app_commands.Group(name="autoresponse", description="Manage automatic queue responses")
+
+    async def check(interaction):
+        if editor_authorized(interaction):
+            return True
+        await interaction.response.send_message("Not authorized.", ephemeral=True)
+        return False
+
+    async def open_editor(interaction: discord.Interaction):
+        if await check(interaction):
+            from .response_editor import EditorView
+
+            await interaction.response.send_message("Choose a card or setting to edit.",
+                                                    view=EditorView(interaction.user.id), ephemeral=True)
+
+    @group.command(name="manage", description="Open the private card editor")
+    async def manage(interaction: discord.Interaction):
+        await open_editor(interaction)
+
+    @bot.tree.command(name="cards", description="Open the private card and trigger editor")
+    @app_commands.allowed_installs(guilds=True, users=True)
+    @app_commands.allowed_contexts(guilds=False, dms=True, private_channels=True)
+    async def cards(interaction: discord.Interaction):
+        await open_editor(interaction)
+
+    @group.command(name="access", description="Manage card editor access by Discord user ID")
+    async def access(interaction: discord.Interaction, action: str = "list", user_id: str = ""):
+        if not editor_authorized(interaction, owner_only=True):
+            await interaction.response.send_message("Only the primary owner can manage access.", ephemeral=True)
+            return
+        if action == "list":
+            ids = [primary_owner(), *load().get("editor_ids", [])]
+            await interaction.response.send_message("Owner and editors: " + ", ".join(map(str, ids)),
+                                                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            return
+        try:
+            if action not in ("add", "remove"):
+                raise ValueError("Use add, remove or list.")
+            change_access(user_id, action == "add")
+        except (OSError, ValueError) as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        config.log.info("Card editor access %s by %s", action, interaction.user.id)
+        await interaction.response.send_message("Access updated.", ephemeral=True)
+
+    @group.command(name="edit", description="Change the automatic response settings")
+    async def edit(interaction: discord.Interaction, field: str, value: str):
+        if not await check(interaction):
+            return
+        try:
+            edit_setting(field, value)
+        except (OSError, ValueError):
+            await interaction.response.send_message("Invalid setting or unable to save.", ephemeral=True)
+            return
+        config.log.info("autoresponse setting %s edited by %s", field, interaction.user.id)
+        await interaction.response.send_message("Saved.", ephemeral=True)
+
+    @group.command(name="preview", description="Preview the saved automatic response")
+    async def preview(interaction: discord.Interaction, variant: app_commands.Range[int, 1, 5] = 1):
+        if await check(interaction):
+            if variant == 4:
+                from .support import priority_card
+
+                view = priority_card()
+            elif variant == 5:
+                await interaction.response.defer(ephemeral=True)
+                await interaction.followup.send(view=status_card(await fetch_status()), ephemeral=True,
+                                                allowed_mentions=discord.AllowedMentions.none())
+                return
+            else:
+                view = reopening_card(load()) if variant == 3 else response_card(load(), variant)
+            await interaction.response.send_message(view=view, ephemeral=True,
+                                                    allowed_mentions=discord.AllowedMentions.none())
+
+    @group.command(name="reset", description="Reset one editable setting to its default")
+    async def reset(interaction: discord.Interaction, field: str):
+        if not await check(interaction):
+            return
+        try:
+            reset_setting(field)
+        except (OSError, ValueError):
+            await interaction.response.send_message("Unknown setting or unable to save.", ephemeral=True)
+            return
+        await interaction.response.send_message("Reset.", ephemeral=True)
+
+    @group.command(name="test", description="Test a trigger without sending a public reply")
+    async def test(interaction: discord.Interaction, message: str):
+        if await check(interaction):
+            settings = load()
+            intent = match_key(message, settings["triggers"], settings["context_matching"], settings["reopening_triggers"],
+                       settings["service_triggers"], settings["priority_triggers"])
+            result = f"Trigger matched: {intent}" if settings["enabled"] and intent else "No active match."
+            await interaction.response.send_message(result,
+                                                    ephemeral=True)
+
+    @group.command(name="list", description="Show current automatic response settings")
+    async def show(interaction: discord.Interaction):
+        await open_editor(interaction)
+
+    app_commands.allowed_installs(guilds=True, users=True)(group)
+    app_commands.allowed_contexts(guilds=False, dms=True, private_channels=True)(group)
+    bot.tree.add_command(group)

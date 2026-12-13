@@ -110,3 +110,13 @@ python -m unittest discover -s tests -v
 ```
 
 The same checks run in GitHub Actions on Python 3.10 and 3.13.
+
+## Automatic responses
+
+Owner IDs use the existing GT_DIAGNOSTICS_OWNER_IDS configuration. Use /autoresponse edit (field: triggers, value: comma-separated phrases), list, test and preview. Other editable fields: enabled, title, message, color, button, url, cooldown, context_matching (true/false). Context matching recognizes natural variations of service and free queue questions, including with existing custom triggers. Disable it to match only the editable phrase list. Cooldowns apply per channel, member and question category. The automatic closure response requires a live closed-queue flag. Settings are persisted at GARLICBOT_AUTORESPONSE_FILE (default ~/.garlicbot_autoresponse.json).
+
+Automatic closure notices alternate between two designs. Edit the first using title, message, color, button and url, and the second using the same fields prefixed with variant2_. Use variant2_enabled to disable the second. Preview either using /autoresponse preview variant:1 or variant:2. Notices require a successful live stats response and explicit closed flag; unknown status never promotes Priority.
+
+### Private card editor
+
+Set GARLICBOT_PRIMARY_OWNER_ID to the primary owner's Discord user ID before starting the bot. If unset, the first ID in GT_DIAGNOSTICS_OWNER_IDS is used. No delegated editors have access initially. In a bot DM, open /autoresponse manage, choose a card and field, then use Edit, Reset field or Preview. The primary owner can add and remove editor IDs through the panel or /autoresponse access. Delegated editors can edit cards but cannot change access. Existing diagnostics permissions remain separate. Persist the automatic response settings file across restarts. The primary owner is configured externally and cannot be removed from Discord.

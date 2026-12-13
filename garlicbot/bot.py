@@ -17,7 +17,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from . import chat, config, moderation, playstation_errors, support, tickets
+from . import autoresponse, chat, config, moderation, playstation_errors, support, tickets
 from .config import log
 from .gt_discord import authorized, handle_gt_mention, register_gt_diagnostics
 from .members import has_roles, is_staff
@@ -30,6 +30,7 @@ intents.members = True
 
 bot = commands.Bot(command_prefix="!", intents=intents)
 gt_diagnostics = register_gt_diagnostics(bot)
+autoresponse.register(bot)
 
 _mention_cooldowns: dict[int, float] = {}
 _background: set[asyncio.Task] = set()
@@ -98,6 +99,10 @@ async def setup_hook():
         try:
             synced = await bot.tree.sync()
             log.info("Synced slash commands: %s", ", ".join(command.name for command in synced))
+            for command in synced:
+                if command.name == "autoresponse":
+                    log.info("Synced autoresponse options: %s",
+                             ", ".join(option.name for option in command.options))
         except discord.HTTPException as exc:
             log.warning("Could not sync slash commands (HTTP %s)", exc.status)
 
@@ -194,11 +199,9 @@ async def _enforce_outfit_screenshot(message: discord.Message) -> bool:
 
 
 async def _canned_answer(message: discord.Message, text: str) -> bool:
-    if support.PRIORITY_QUESTION_RE.search(text):
-        await reply_card(message, support.priority_card())
-    elif support.STATUS_QUESTION_RE.search(text):
-        await reply_card(message, status_card(await fetch_status()))
-    elif support.PPR_DELAY_RE.search(text):
+    if await autoresponse.respond(message, text):
+        return True
+    if support.PPR_DELAY_RE.search(text):
         await reply_card(message, status_card(await fetch_status(), ppr_delay=True))
     elif support.INVALID_API_RE.search(text):
         await reply_card(message, support.invalid_api_card())

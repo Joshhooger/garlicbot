@@ -27,7 +27,7 @@ async def respond(interaction: discord.Interaction, text: str) -> None:
 
 def register_gt_diagnostics(bot: discord.Client) -> DiagnosticStore:
     store = DiagnosticStore()
-    if not owner_ids():
+    if not diagnostic_editor_ids():
         return store
 
     @bot.tree.command(description="Manage GarlicTransfer iOS error messages")
@@ -43,8 +43,16 @@ def register_gt_diagnostics(bot: discord.Client) -> DiagnosticStore:
     return store
 
 
+def diagnostic_editor_ids() -> set[int]:
+    # Share delegated access with the card editor, without granting ownership.
+    from .autoresponse import load, primary_owner
+
+    owner = primary_owner()
+    return owner_ids() | set(load().get("editor_ids", [])) | ({owner} if owner is not None else set())
+
+
 def authorized(interaction, actor=None):
-    return (interaction.guild is None and interaction.user.id in owner_ids()
+    return (interaction.guild is None and interaction.user.id in diagnostic_editor_ids()
             and (actor is None or interaction.user.id == actor))
 
 

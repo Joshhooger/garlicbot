@@ -11,11 +11,11 @@ from pathlib import Path
 import aiohttp
 
 from . import config
-from .ui import Colors, Link, card, escape, fields
+from .ui import Link, card, escape, fields
 
 FETCH_TIMEOUT = 15
 
-DEFAULT_CLOSED_MESSAGE = "The free queue is temporarily closed due to high demand. Priority remains available."
+DEFAULT_CLOSED_MESSAGE = "The free queue is currently suspended until further notice. Priority remains available."
 CLOSED_MESSAGE_FILE = Path(os.environ.get(
     "GARLICBOT_QUEUE_MESSAGE_FILE", "~/.garlicbot_queue_message.txt")).expanduser()
 
@@ -103,19 +103,25 @@ def assessment(stats: dict, ppr_delay: bool = False) -> str:
 
 
 def status_card(result: StatusResult, ppr_delay: bool = False):
-    links = [Link("Live stats", config.STATUS_URL, "📊"), Link("Get Priority", config.PRIORITY_URL, "⚡")]
+    from .autoresponse import load
+
+    settings = load()
+    links = [Link(settings["queue_button"], settings["queue_url"], "📊"),
+             Link(settings["queue_priority_button"], settings["queue_priority_url"], "⚡")]
     if not result.ok and result.http_status is None:
         return card(
-            f"[GarlicSaves]({config.SITE_URL}) is unreachable",
+            settings["queue_unreachable_title"],
             f"I couldn't reach the GarlicSaves stats in **{result.elapsed:.2f}s**. The site may be down or unreachable.",
-            color=Colors.ERROR,
+            settings["queue_outage_message"],
+            color=int(settings["queue_unreachable_color"][1:], 16),
             links=links[:1],
         )
     if not result.ok:
         return card(
-            f"[GarlicSaves]({config.SITE_URL}) may be having issues",
+            settings["queue_outage_title"],
             f"The stats returned **HTTP {result.http_status}** in **{result.elapsed:.2f}s**.",
-            color=Colors.WARN,
+            settings["queue_outage_message"],
+            color=int(settings["queue_outage_color"][1:], 16),
             links=links[:1],
         )
 
@@ -140,10 +146,11 @@ def status_card(result: StatusResult, ppr_delay: bool = False):
     ], per_line=3)
 
     return card(
-        f"[GarlicSaves]({config.SITE_URL}) is online",
+        settings["queue_title"],
         f"{free_indicator} **Free queue:** {free_label} · ⭐ **Priority queue:** {_count(stats.get('priority_queued'))}\n"
         + summary,
         assessment(stats, ppr_delay),
-        color=Colors.OK,
+        settings["queue_message"],
+        color=int(settings["queue_color"][1:], 16),
         links=links,
     )
