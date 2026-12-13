@@ -2,15 +2,51 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import tempfile
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import aiohttp
 
 from . import config
-from .ui import SEP, Colors, Link, card, fields
+from .ui import Colors, Link, card, escape, fields
 
 FETCH_TIMEOUT = 15
+
+DEFAULT_CLOSED_MESSAGE = "The free queue is temporarily closed due to high demand. Priority remains available."
+CLOSED_MESSAGE_FILE = Path(os.environ.get(
+    "GARLICBOT_QUEUE_MESSAGE_FILE", "~/.garlicbot_queue_message.txt")).expanduser()
+
+
+def closed_message() -> str:
+    try:
+        value = CLOSED_MESSAGE_FILE.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return DEFAULT_CLOSED_MESSAGE
+    return value if 0 < len(value) <= 500 else DEFAULT_CLOSED_MESSAGE
+
+
+def save_closed_message(value: str) -> None:
+    value = value.strip()
+    if not 0 < len(value) <= 500:
+        raise ValueError("Message must be 1 to 500 characters.")
+    CLOSED_MESSAGE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                     dir=CLOSED_MESSAGE_FILE.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            handle.write(value)
+        except BaseException:
+            handle.close()
+            temporary.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(temporary, CLOSED_MESSAGE_FILE)
+    finally:
+        temporary.unlink(missing_ok=True)
+
 
 
 @dataclass
@@ -58,7 +94,7 @@ def assessment(stats: dict, ppr_delay: bool = False) -> str:
             "Do not keep resubmitting; it adds more load and does not move you ahead. Priority is typically faster."
         )
     if stats.get("free_queue_closed") is True:
-        return "GarlicSaves closed the free queue for now because it is full. Priority is typically faster."
+        return escape(closed_message())
     if free_queue >= 100:
         return "The free queue is very high, so free jobs may be delayed. Priority is typically faster."
     if workers == 0:
@@ -70,14 +106,14 @@ def status_card(result: StatusResult, ppr_delay: bool = False):
     links = [Link("Live stats", config.STATUS_URL, "📊"), Link("Get Priority", config.PRIORITY_URL, "⚡")]
     if not result.ok and result.http_status is None:
         return card(
-            "GarlicSaves is unreachable",
+            f"[GarlicSaves]({config.SITE_URL}) is unreachable",
             f"I couldn't reach the GarlicSaves stats in **{result.elapsed:.2f}s**. The site may be down or unreachable.",
             color=Colors.ERROR,
             links=links[:1],
         )
     if not result.ok:
         return card(
-            "GarlicSaves may be having issues",
+            f"[GarlicSaves]({config.SITE_URL}) may be having issues",
             f"The stats returned **HTTP {result.http_status}** in **{result.elapsed:.2f}s**.",
             color=Colors.WARN,
             links=links[:1],
@@ -87,29 +123,27 @@ def status_card(result: StatusResult, ppr_delay: bool = False):
     rates = stats.get("stats") if isinstance(stats.get("stats"), dict) else {}
     free_queue = _count(stats.get("free_queued", stats.get("queued", 0)))
     workers = _count(stats.get("workers_online"))
-    busy = stats.get("free_queue_closed") is True or free_queue >= 100 or workers == 0
-    free_label = f"{free_queue}/{config.FREE_QUEUE_LIMIT}"
-    if stats.get("free_queue_closed") is True:
-        free_label += " (closed)"
+    closed = stats.get("free_queue_closed") is True
+    busy = free_queue >= 100 or workers == 0 or ppr_delay
+    free_indicator = "🔴" if closed else "🟡" if busy else "🟢"
+    free_state = "closed" if closed else "high demand" if busy else "open"
+    free_label = f"{free_queue} ({free_state})"
+
+    # Keep the three rate metrics on the same line when space allows.
+    summary = fields([
+        ("Workers", workers),
+        ("Users", _count(stats.get("online_now"))),
+    ], per_line=2) + "\n" + fields([
+        ("Saves/min", rates.get("save_submissions_per_min", 0)),
+        ("PPR/min", rates.get("ppr_submissions_per_min", 0)),
+        ("Completed/min", rates.get("spm", 0)),
+    ], per_line=3)
 
     return card(
-        "GarlicSaves is online",
-        fields([
-            ("Free queue", free_label),
-            ("Priority queue", _count(stats.get("priority_queued"))),
-        ], per_line=2),
-        fields([
-            ("Workers online", workers),
-            ("Users online", _count(stats.get("online_now"))),
-        ], per_line=2),
-        fields([
-            ("Saves/min", rates.get("save_submissions_per_min", 0)),
-            ("PPR/min", rates.get("ppr_submissions_per_min", 0)),
-            ("Completed/min", rates.get("spm", 0)),
-        ], per_line=3),
-        SEP,
+        f"[GarlicSaves]({config.SITE_URL}) is online",
+        f"{free_indicator} **Free queue:** {free_label} · ⭐ **Priority queue:** {_count(stats.get('priority_queued'))}\n"
+        + summary,
         assessment(stats, ppr_delay),
-        color=Colors.WARN if (busy or ppr_delay) else Colors.OK,
-        footer=f"Stats answered HTTP 200 in {result.elapsed:.2f}s",
+        color=Colors.OK,
         links=links,
     )

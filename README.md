@@ -64,6 +64,7 @@ garlicbot/
 data/
   garlicbot-knowledge.md
   gt_error_codes.json
+  gt_display_guidance.json
 tests/
 ```
 
@@ -81,15 +82,17 @@ Mention GarlicBot with a code, such as `@garlicbot GT-AUTH-001`, or reply to a
 message containing the code with a GarlicBot mention. The bundled catalogue
 comes from [GarlicTransfer iOS at a13b96d](https://github.com/jxz4y/GarlicTransfer-iOS/blob/a13b96d7c8866bf51064f47f617d2b6ecec2100e/App/Resources/DiagnosticCatalog.json).
 
+Discord uses separately written, plain-language guidance in `data/gt_display_guidance.json`. The original iOS catalogue remains unchanged. Local maintainer overrides take precedence over this guidance.
+
 Set `GT_DIAGNOSTICS_OWNER_IDS` in the bot service environment to a
 comma-separated list of authorized Discord user IDs to register the editor.
-The commands appear in direct messages with the bot. Other users may see
-them in their own bot DMs. Every invocation checks the configured IDs and
-replies ephemerally.
-
-- `/gt_error_edit` updates the title, description, troubleshooting or recovery text.
-- `/gt_error_reset` restores one code's bundled text.
-- `/gt_error_reload` validates the local catalogue and overrides before activating them.
+Open /gt_errors in a direct message with the bot. Select a code, edit the
+title and description, preview the unsaved draft with Test response, then
+save or discard it. Reset requires confirmation. Every interaction checks
+the configured IDs. Type an exact GT code in a bot DM to test the currently
+saved response. Public and DM lookups use the same Components V2 renderer.
+Existing field overrides are retained and combined until a new description
+is explicitly saved. Reset restores the original wording. Add error creates a custom GT code with a fixed GT- prefix, title, description and Error/Warning dropdown. Preview before saving. Delete error is available only for custom codes and requires confirmation. Custom codes and edits persist in the same override file; bundled codes cannot be deleted. The picker paginates beyond 25 codes. Custom codes are bot lookups only until the iOS app is updated to emit them.
 
 Set `GT_DIAGNOSTICS_OVERRIDES` to a writable file on a persistent volume outside
 the checkout, or persist the default `~/.config/garlicbot/gt-error-overrides.json`.

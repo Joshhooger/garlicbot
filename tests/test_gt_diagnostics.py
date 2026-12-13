@@ -6,7 +6,6 @@ from pathlib import Path
 from garlicbot.gt_diagnostics import CatalogueError, DiagnosticStore, validate_catalogue
 
 ROOT = Path(__file__).resolve().parents[1]
-CATALOGUE = ROOT / "data" / "gt_error_codes.json"
 
 
 class DiagnosticTests(unittest.TestCase):
@@ -14,7 +13,7 @@ class DiagnosticTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / "edits.json"
-        self.store = DiagnosticStore(CATALOGUE, self.path)
+        self.store = DiagnosticStore(ROOT / "data" / "gt_error_codes.json", self.path)
 
     def test_all_14_codes_resolve(self):
         codes = self.store.list_codes()
@@ -35,7 +34,7 @@ class DiagnosticTests(unittest.TestCase):
     def test_edit_persists_and_reset(self):
         original = self.store.get("GT-AUTH-001")
         self.store.edit("gt-auth-001", "recovery", "New, validated guidance")
-        reloaded = DiagnosticStore(CATALOGUE, self.path)
+        reloaded = DiagnosticStore(ROOT / "data" / "gt_error_codes.json", self.path)
         self.assertEqual(reloaded.get("GT-AUTH-001")["recovery"], "New, validated guidance")
         self.assertEqual(reloaded.get("GT-AUTH-001")["severity"], original["severity"])
         reloaded.reset("GT-AUTH-001")
@@ -58,7 +57,7 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(self.store.get("GT-AUTH-001"), original)
 
     def test_reject_duplicate_catalogue_codes(self):
-        payload = json.loads(CATALOGUE.read_text())
+        payload = json.loads((ROOT / "data" / "gt_error_codes.json").read_text())
         payload["entries"].append(dict(payload["entries"][0]))
         with self.assertRaises(CatalogueError):
             validate_catalogue(payload)
@@ -67,12 +66,42 @@ class DiagnosticTests(unittest.TestCase):
         original = self.store.get("GT-AUTH-001")
         self.path.write_bytes(b"\xff invalid JSON")
         with self.assertLogs("garlicbot.gt_diagnostics", level="WARNING"):
-            restarted = DiagnosticStore(CATALOGUE, self.path)
+            restarted = DiagnosticStore(ROOT / "data" / "gt_error_codes.json", self.path)
         self.assertEqual(restarted.get("GT-AUTH-001"), original)
         self.assertEqual(self.path.read_bytes(), b"\xff invalid JSON")
         restarted.edit("GT-AUTH-001", "title", "Repaired guidance")
         self.store.reload()
         self.assertEqual(self.store.get("GT-AUTH-001")["title"], "Repaired guidance")
+
+    def test_custom_error_lifecycle(self):
+        code = "GT-TEST-001"
+        self.store.add(code.lower(), "Example", "Test guidance", "WARNING")
+        self.assertTrue(self.store.is_custom(code))
+        self.assertEqual(self.store.get(code)["severity"], "WARNING")
+        self.store.edit_response(code, "Edited", "Edited guidance")
+        restarted = DiagnosticStore(ROOT / "data" / "gt_error_codes.json", self.path)
+        self.assertEqual(restarted.get(code)["description"], "Edited guidance")
+        restarted.reset(code)
+        self.assertEqual(restarted.get(code)["description"], "Test guidance")
+        restarted.delete(code)
+        self.assertIsNone(DiagnosticStore(ROOT / "data" / "gt_error_codes.json", self.path).get(code))
+
+    def test_custom_errors_protect_bundled_and_reject_invalid(self):
+        for code, severity in (("GT-AUTH-001", "ERROR"), ("bad", "ERROR"), ("GT-TEST-001", "INFO")):
+            with self.assertRaises(CatalogueError):
+                self.store.add(code, "Title", "Description", severity)
+        with self.assertRaises(CatalogueError):
+            self.store.delete("GT-AUTH-001")
+        self.assertFalse(self.path.exists())
+
+    def test_legacy_overrides_survive_custom_add(self):
+        self.path.write_text(json.dumps({"schema": 1, "overrides": {
+            "GT-AUTH-001": {"title": "Old edit"}}}))
+        self.store.reload()
+        self.store.add("GT-TEST-001", "New", "Guidance", "ERROR")
+        restarted = DiagnosticStore(ROOT / "data" / "gt_error_codes.json", self.path)
+        self.assertEqual(restarted.get("GT-AUTH-001")["title"], "Old edit")
+        self.assertEqual(restarted.get("GT-TEST-001")["title"], "New")
 
     def test_avoid_unbounded_overrides(self):
         self.path.write_text('x' * 40_000)

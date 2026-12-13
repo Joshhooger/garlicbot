@@ -9,10 +9,10 @@ import tempfile
 from pathlib import Path
 
 from .config import GT_ERROR_CODES_FILE as CATALOGUE_FILE
-
 DEFAULT_OVERRIDES = Path.home() / ".config" / "garlicbot" / "gt-error-overrides.json"
-CODE_PATTERN = re.compile(r"GT-[A-Z]{2,10}-[0-9]{3}\Z", re.IGNORECASE)
+CODE_PATTERN = re.compile(r"GT-[A-Z]{2,10}-[0-9]{3}\Z", re.IGNORECASE | re.ASCII)
 TEXT_LIMITS = {"title": 100, "meaning": 500, "recovery": 700, "troubleshooting": 500}
+TEXT_LIMITS["description"] = 1704
 EDITABLE_FIELDS = frozenset(TEXT_LIMITS)
 log = logging.getLogger(__name__)
 MAX_OVERRIDE_BYTES = 32_768
@@ -49,7 +49,7 @@ def validate_catalogue(payload: object) -> dict[str, dict[str, str]]:
             raise CatalogueError("Invalid diagnostic severity")
         clean = {"code": code, "severity": severity}
         for field in EDITABLE_FIELDS:
-            if field == "troubleshooting" and field not in item:
+            if field in {"troubleshooting", "description"} and field not in item:
                 continue
             value = item.get(field)
             if (not isinstance(value, str) or not value.strip()
@@ -85,6 +85,27 @@ def validate_overrides(payload: object, catalogue: dict) -> dict:
     return result
 
 
+def validate_custom(raw: object, base: dict) -> dict:
+    if not isinstance(raw, dict) or len(raw) + len(base) > 512:
+        raise CatalogueError("Invalid custom error list or catalogue limit reached")
+    result = {}
+    for key, entry in raw.items():
+        code = normalize_code(key)
+        if code in base or code in result:
+            raise CatalogueError("Custom error conflicts with an existing code")
+        if not isinstance(entry, dict) or set(entry) != {"code", "title", "description", "severity"} or entry["code"] != code:
+            raise CatalogueError("Invalid custom error")
+        if entry["severity"] not in ("ERROR", "WARNING"):
+            raise CatalogueError("Choose ERROR or WARNING")
+        for field in ("title", "description"):
+            value = entry[field]
+            if not isinstance(value, str) or not value.strip() or len(value) > TEXT_LIMITS[field]:
+                raise CatalogueError("Invalid custom " + field)
+        result[code] = {**entry, "title": entry["title"].strip(),
+                        "description": entry["description"].strip()}
+    return result
+
+
 class DiagnosticStore:
     def __init__(self, catalogue_path: Path = CATALOGUE_FILE,
                  overrides_path: Path | None = None):
@@ -93,43 +114,55 @@ class DiagnosticStore:
             "GT_DIAGNOSTICS_OVERRIDES") or DEFAULT_OVERRIDES))
         self._base = self._read_base()
         self._edits = {}
+        self._custom = {}
         try:
-            self._edits = self._read_overrides(self._base)
+            self._edits, self._custom = self._read_overrides(self._base)
         except (OSError, ValueError):
             log.warning("Invalid iOS diagnostic overrides at startup; using bundled guidance")
 
     def _read_base(self) -> dict:
-        return validate_catalogue(json.loads(self.catalogue_path.read_text("utf-8")))
+        base = validate_catalogue(json.loads(self.catalogue_path.read_text("utf-8")))
+        if self.catalogue_path.resolve() == CATALOGUE_FILE.resolve():
+            display_path = CATALOGUE_FILE.with_name("gt_display_guidance.json")
+            guidance = validate_overrides(json.loads(display_path.read_text("utf-8")), base)
+            if set(guidance) != set(base) or any(set(fields) != {"title", "meaning", "recovery"} for fields in guidance.values()):
+                raise CatalogueError("Incomplete Discord display guidance")
+            base = {code: {**entry, **guidance[code]} for code, entry in base.items()}
+        return base
 
     def _read_overrides(self, base: dict) -> dict:
         try:
             with self.overrides_path.open("rb") as source:
                 content = source.read(MAX_OVERRIDE_BYTES + 1)
         except FileNotFoundError:
-            return {}
+            return {}, {}
         if len(content) > MAX_OVERRIDE_BYTES:
             raise CatalogueError("Overrides are too large")
-        return validate_overrides(json.loads(content.decode("utf-8")), base)
+        payload = json.loads(content.decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise CatalogueError("Invalid diagnostic storage")
+        custom = validate_custom(payload.get("custom", {}), base)
+        return validate_overrides(payload, {**base, **custom}), custom
 
     def reload(self) -> None:
         base = self._read_base()
-        edits = self._read_overrides(base)
-        self._base, self._edits = base, edits
+        edits, custom = self._read_overrides(base)
+        self._base, self._edits, self._custom = base, edits, custom
 
     def get(self, raw_code: str) -> dict | None:
         try:
             code = normalize_code(raw_code)
         except CatalogueError:
             return None
-        entry = self._base.get(code)
+        entry = self._base.get(code) or self._custom.get(code)
         return ({**entry, **self._edits.get(code, {})} if entry else None)
 
     def list_codes(self) -> list[str]:
-        return sorted(self._base)
+        return sorted(self._base.keys() | self._custom.keys())
 
     def edit(self, raw_code: str, field: str, text: str) -> None:
         code = normalize_code(raw_code)
-        if code not in self._base:
+        if code not in self._base and code not in self._custom:
             raise CatalogueError("Code not defined by GarlicTransfer iOS")
         if field not in EDITABLE_FIELDS:
             raise CatalogueError("Field cannot be changed")
@@ -140,17 +173,45 @@ class DiagnosticStore:
         updated.setdefault(code, {})[field] = text.strip()
         self._save(updated)
 
+    def edit_response(self, raw_code: str, title: str, description: str) -> None:
+        code = normalize_code(raw_code)
+        if code not in self._base and code not in self._custom:
+            raise CatalogueError("Unknown code")
+        updated = {key: dict(fields) for key, fields in self._edits.items()}
+        updated.setdefault(code, {}).update(title=title, description=description)
+        self._save(updated)
+
+    def is_custom(self, raw_code: str) -> bool:
+        return normalize_code(raw_code) in self._custom
+
+    def add(self, raw_code: str, title: str, description: str, severity: str) -> None:
+        code = normalize_code(raw_code)
+        if self.get(code) is not None:
+            raise CatalogueError("That error code already exists")
+        custom = {**self._custom, code: {
+            "code": code, "title": title, "description": description, "severity": severity}}
+        self._save(self._edits, custom)
+
+    def delete(self, raw_code: str) -> None:
+        code = normalize_code(raw_code)
+        if code not in self._custom:
+            raise CatalogueError("Only custom errors can be deleted")
+        custom = {key: entry for key, entry in self._custom.items() if key != code}
+        edits = {key: fields for key, fields in self._edits.items() if key != code}
+        self._save(edits, custom)
+
     def reset(self, raw_code: str) -> None:
         code = normalize_code(raw_code)
-        if code not in self._base:
+        if code not in self._base and code not in self._custom:
             raise CatalogueError("Unknown code")
         updated = {key: dict(fields) for key, fields in self._edits.items()}
         updated.pop(code, None)
         self._save(updated)
 
-    def _save(self, updated: dict) -> None:
-        validated = validate_overrides({"schema": 1, "overrides": updated}, self._base)
-        content = json.dumps({"schema": 1, "overrides": validated},
+    def _save(self, updated: dict, custom: dict | None = None) -> None:
+        custom = validate_custom(self._custom if custom is None else custom, self._base)
+        validated = validate_overrides({"schema": 1, "overrides": updated}, {**self._base, **custom})
+        content = json.dumps({"schema": 1, "overrides": validated, "custom": custom},
                              ensure_ascii=False, indent=2) + "\n"
         if len(content.encode("utf-8")) > MAX_OVERRIDE_BYTES:
             raise CatalogueError("Overrides are too large")
@@ -171,4 +232,4 @@ class DiagnosticStore:
         finally:
             if temp is not None:
                 temp.unlink(missing_ok=True)
-        self._edits = validated
+        self._edits, self._custom = validated, custom

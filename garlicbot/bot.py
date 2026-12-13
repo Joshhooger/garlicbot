@@ -19,9 +19,9 @@ from discord.ext import commands, tasks
 
 from . import chat, config, moderation, playstation_errors, support, tickets
 from .config import log
-from .gt_discord import handle_gt_mention, register_gt_diagnostics
+from .gt_discord import authorized, handle_gt_mention, register_gt_diagnostics
 from .members import has_roles, is_staff
-from .status import fetch_status, status_card
+from .status import closed_message, fetch_status, save_closed_message, status_card
 from .ui import Colors, Link, card, reply_card, send_card
 
 intents = discord.Intents.default()
@@ -51,6 +51,44 @@ def run_in_background(coroutine) -> asyncio.Task:
     return task
 
 
+# Support commands ----------------------------------------------------------
+
+@bot.tree.command(name="priority", description="Get the GarlicSaves Priority link")
+@app_commands.allowed_installs(guilds=True, users=True)
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+async def priority_command(interaction: discord.Interaction):
+    await interaction.response.send_message(view=support.priority_card(), allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="queue", description="Check the GarlicSaves queue and server status")
+@app_commands.allowed_installs(guilds=True, users=True)
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+async def queue_command(interaction: discord.Interaction):
+    await interaction.response.defer(thinking=True)
+    await interaction.followup.send(view=status_card(await fetch_status()),
+                                    allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="queue_message", description="Edit the closed free queue message")
+@app_commands.dm_only()
+async def queue_message_command(interaction: discord.Interaction, message: str | None = None):
+    if not authorized(interaction):
+        await interaction.response.send_message("You are not authorized to edit queue messages.", ephemeral=True)
+        return
+    if message is None:
+        await interaction.response.send_message(
+            closed_message(), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        return
+    try:
+        save_closed_message(message)
+    except (OSError, ValueError):
+        await interaction.response.send_message(
+            "Could not save. Use a message between 1 and 500 characters.", ephemeral=True)
+        return
+    await interaction.response.send_message(
+        "Queue message saved.", ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
 # Lifecycle ----------------------------------------------------------------
 
 @bot.event
@@ -58,9 +96,10 @@ async def setup_hook():
     bot.add_view(tickets.TicketControls())
     if bot.tree.get_commands():
         try:
-            await bot.tree.sync()
+            synced = await bot.tree.sync()
+            log.info("Synced slash commands: %s", ", ".join(command.name for command in synced))
         except discord.HTTPException as exc:
-            log.warning("Could not sync iOS diagnostic commands (HTTP %s)", exc.status)
+            log.warning("Could not sync slash commands (HTTP %s)", exc.status)
 
 
 @bot.event
@@ -265,7 +304,11 @@ async def _moderate(message: discord.Message, text: str) -> None:
 
 @bot.event
 async def on_message(message: discord.Message):
-    if message.author.bot or not message.guild:
+    if message.author.bot:
+        return
+    if not message.guild:
+        if message.content:
+            await handle_gt_mention(message, bot.user, gt_diagnostics)
         return
     if await _enforce_outfit_screenshot(message):
         return
