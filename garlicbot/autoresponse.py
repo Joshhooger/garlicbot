@@ -363,13 +363,22 @@ def register(bot):
         await interaction.response.send_message("Not authorized.", ephemeral=True)
         return False
 
-    @group.command(name="manage", description="Open the private card editor")
-    async def manage(interaction: discord.Interaction):
+    async def open_editor(interaction: discord.Interaction):
         if await check(interaction):
             from .response_editor import EditorView
 
             await interaction.response.send_message("Choose a card or setting to edit.",
                                                     view=EditorView(interaction.user.id), ephemeral=True)
+
+    @group.command(name="manage", description="Open the private card editor")
+    async def manage(interaction: discord.Interaction):
+        await open_editor(interaction)
+
+    @bot.tree.command(name="cards", description="Open the private card and trigger editor")
+    @app_commands.allowed_installs(guilds=True, users=True)
+    @app_commands.allowed_contexts(guilds=False, dms=True, private_channels=True)
+    async def cards(interaction: discord.Interaction):
+        await open_editor(interaction)
 
     @group.command(name="access", description="Manage card editor access by Discord user ID")
     async def access(interaction: discord.Interaction, action: str = "list", user_id: str = ""):
@@ -443,16 +452,7 @@ def register(bot):
 
     @group.command(name="list", description="Show current automatic response settings")
     async def show(interaction: discord.Interaction):
-        if await check(interaction):
-            data = load()
-            summary = f"Enabled: {data['enabled']}\nColor: {data['color']}\nCooldown: {data['cooldown']}s\nTriggers: "
-            summary += ", ".join(data["triggers"])
-            summary += "\nReopening triggers: " + ", ".join(data["reopening_triggers"])
-            summary += "\nService triggers: " + ", ".join(data["service_triggers"])
-            summary += "\nPriority triggers: " + ", ".join(data["priority_triggers"])
-            summary += f"\nContext matching: {data['context_matching']}\nVariant 2 enabled: {data['variant2_enabled']}"
-            await interaction.response.send_message(summary[:1900], ephemeral=True,
-                                                    allowed_mentions=discord.AllowedMentions.none())
+        await open_editor(interaction)
 
     app_commands.allowed_installs(guilds=True, users=True)(group)
     app_commands.allowed_contexts(guilds=False, dms=True, private_channels=True)(group)
