@@ -194,8 +194,11 @@ class CannedAnswerTests(unittest.IsolatedAsyncioTestCase):
             duplicate = await self.ask("when is free coming back")
         for message in (first, second):
             self.assertIn("until further notice", view_text(sent_view(message.reply)))
-        self.assertIn("Free Queue Temporarily Suspended", view_text(sent_view(first.reply)))
-        self.assertIn("Free Access Unavailable", view_text(sent_view(second.reply)))
+        for message in (first, second):
+            view = sent_view(message.reply)
+            self.assertIn("GarlicSaves - Queue Notice", view_text(view))
+            self.assertIn("3 waiting", view_text(view))
+            self.assertEqual(view_color(view), 0xE67E22)
         duplicate.reply.assert_not_awaited()
         self.assertEqual(fetch.await_count, 2)
 
