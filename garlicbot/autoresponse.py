@@ -187,15 +187,17 @@ async def respond(message, text):
             if now - _last[key] > 3600:
                 del _last[key]
     result = await fetch_status()
+    mentions = discord.AllowedMentions(everyone=False, roles=False, users=[message.author], replied_user=True)
     if result.ok and result.stats.get("free_queue_closed") is True:
         await reply_card(message, reopening_card(settings) if intent == "reopening"
-                         else next_response(settings, result.stats))
+                         else next_response(settings, result.stats), mention_author=True, allowed_mentions=mentions)
     elif result.ok and result.stats.get("free_queue_closed") is not False:
         await reply_card(message, card("Queue status unavailable",
                                        "GarlicSaves responded, but free queue availability could not be confirmed.",
-                                       color=Colors.WARN, links=[Link("Live stats", config.STATUS_URL)]))
+                                       color=Colors.WARN, links=[Link("Live stats", config.STATUS_URL)]),
+                         mention_author=True, allowed_mentions=mentions)
     else:
-        await reply_card(message, status_card(result))
+        await reply_card(message, status_card(result), mention_author=True, allowed_mentions=mentions)
     return True
 
 
