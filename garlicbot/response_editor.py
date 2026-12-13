@@ -22,7 +22,9 @@ GROUPS = {
                    "queue_priority_button", "queue_priority_url", "queue_outage_title",
                    "queue_unreachable_title", "queue_outage_message", "queue_outage_color",
                    "queue_unreachable_color", "service_triggers"),
-    "General settings": ("enabled", "cooldown", "context_matching"),
+    "General settings": ("enabled", "cooldown", "context_matching", "channel_cooldown",
+                         "duplicate_cooldown", "status_cache_seconds", "followup_seconds",
+                         "allowed_channels", "excluded_channels"),
 }
 LABELS = {"triggers": "Trigger phrases", "service_triggers": "Service status triggers",
           "priority_details": "Benefits", "reopening_eta": "Reopening ETA",
@@ -43,7 +45,7 @@ class FieldModal(discord.ui.Modal):
         self.actor, self.field = actor, field
         current = responses.load()[field]
         if isinstance(current, list):
-            current = ", ".join(current)
+            current = ", ".join(map(str, current))
         elif isinstance(current, bool):
             current = str(current).lower()
         self.value_input = discord.ui.TextInput(
