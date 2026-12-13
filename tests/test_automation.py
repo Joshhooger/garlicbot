@@ -11,7 +11,8 @@ class AutoResponseTests(unittest.TestCase):
         self.assertFalse(autoresponse.matches("I love garlic bread", triggers))
 
     def test_editable_triggers(self):
-        self.assertFalse(autoresponse.matches("free queue", ["custom phrase"]))
+        self.assertFalse(autoresponse.matches("free queue", ["custom phrase"], False))
+        self.assertTrue(autoresponse.matches("free queue", ["custom phrase"], True))
         self.assertTrue(autoresponse.matches("CUSTOM phrase!", ["custom phrase"]))
 
     def test_natural_questions(self):
