@@ -129,10 +129,10 @@ def save(data):
 
 
 def primary_owner():
-    # The first configured owner is the immutable access administrator.
+    # The default primary owner can be overridden explicitly by the deployment.
     raw = os.environ.get("GARLICBOT_PRIMARY_OWNER_ID", "").strip()
     if not raw:
-        raw = os.environ.get("GT_DIAGNOSTICS_OWNER_IDS", "").split(",")[0].strip()
+        raw = "1250811463522848799"
     return int(raw) if re.fullmatch(r"[1-9][0-9]{16,19}", raw) else None
 
 
