@@ -133,6 +133,10 @@ def match_key(text, triggers, context_matching=True, reopening_triggers=None, se
     if any(normalize(t) and (" " + normalize(t) + " ") in normalized for t in reopening_triggers):
         return "reopening"
     if context_matching:
+        if normalized.strip() == "free":
+            return "free"
+        if re.fullmatch(r"(?:any )?eta (?:for |on )?(?:the )?free(?: queue)?|free(?: queue)? eta", normalized.strip()):
+            return "reopening"
         if (re.search(r"\bfree\b", normalized)
                 and re.search(r"\b(?:when|eta|how long|what date|what time|any update)\b", normalized)
                 and re.search(r"\b(?:back|return|reopen|open|available|up|queue|resume|working)\b", normalized)
