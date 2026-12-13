@@ -11,7 +11,7 @@ from pathlib import Path
 import aiohttp
 
 from . import config
-from .ui import Colors, Link, card, escape, fields
+from .ui import Link, card, escape, fields
 
 FETCH_TIMEOUT = 15
 
