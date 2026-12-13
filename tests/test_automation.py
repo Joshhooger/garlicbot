@@ -67,6 +67,30 @@ class BusyChatTests(unittest.TestCase):
             with self.subTest(message=message):
                 self.assertEqual(autoresponse.match_key(message, defaults["triggers"]), expected)
 
+    def test_billing_and_casual_chat(self):
+        defaults = autoresponse.DEFAULTS
+        for message in (
+            "Money I have so paid all server (is a joke)",
+            "i dont want refund, downtime is part of the scene, thats it it will run when it will run",
+            "How are you going to pirate a paid service?",
+            "I've already refunded one person just request it",
+            "reduce the paid coldown on message please",
+            "hellow brow hellow brow hellow brow",
+            "Bro's doing allat for $5",
+            "nah if we refunding 5 bucks are u even real",
+            "same i cant even play rn all my data is gon its on my laptop",
+            "mfs get priority before knowing how to use garlic",
+            "I added a refund all button to the back end",
+            "we all know onion wouldn't scam us",
+            "where can i get a refund for priority?",
+            "how do i get priority if i need a refund?",
+        ):
+            with self.subTest(message=message):
+                self.assertIsNone(autoresponse.match_key(message, defaults["triggers"]))
+        for message in ("how do i get priority?", "bro where can i buy priorty?", "how do i buy the que bypass??"):
+            with self.subTest(message=message):
+                self.assertEqual(autoresponse.match_key(message, defaults["triggers"]), "priority")
+
     def test_followup_requires_context(self):
         self.assertIsNone(autoresponse.followup_intent("where do i pay ion see it", None))
         self.assertEqual(autoresponse.followup_intent("where do i pay ion see it", "free"), "priority")
