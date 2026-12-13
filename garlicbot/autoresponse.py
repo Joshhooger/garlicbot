@@ -1,0 +1,175 @@
+"""Editable, owner-managed automatic queue responses."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+import time
+from pathlib import Path
+
+import discord
+from discord import app_commands
+
+from . import config
+from .gt_discord import authorized
+from .status import fetch_status, status_card
+from .ui import Link, card, reply_card
+
+FILE = Path(os.environ.get("GARLICBOT_AUTORESPONSE_FILE", "~/.garlicbot_autoresponse.json")).expanduser()
+DEFAULTS = {
+    "enabled": True,
+    "triggers": ["free queue", "free processing", "free decrypt", "decrypt for free",
+                 "garlic is down", "garlic down", "garlicsaves is down", "garlicsaves down",
+                 "garlic isn't working", "garlicsaves isn't working", "free alternative",
+                 "another way to decrypt saves"],
+    "title": "GarlicSaves Priority 👑",
+    "message": "The free queue is currently suspended until further notice.\n\n"
+               "Priority users can continue processing saves through GarlicSaves.\n\n"
+               "Priority does not fix network or save errors.",
+    "color": "#D4AF37",
+    "button": "Get Priority",
+    "url": config.PRIORITY_URL,
+    "cooldown": 120,
+}
+_last: dict[int, float] = {}
+
+
+def load():
+    try:
+        data = json.loads(FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {**DEFAULTS, **data}
+    except (OSError, ValueError):
+        pass
+    return dict(DEFAULTS)
+
+
+def save(data):
+    FILE.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=FILE.parent, delete=False) as f:
+        path = Path(f.name)
+        try:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        except BaseException:
+            f.close()
+            path.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(path, FILE)
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def normalize(text):
+    return " ".join(re.findall(r"[\w']+", text.casefold().replace("’", "'")))
+
+
+def matches(text, triggers):
+    normalized = " " + normalize(text) + " "
+    return any((" " + normalize(t) + " ") in normalized for t in triggers if normalize(t)) or (
+        # Recognize the common typo without broadly matching unrelated words.
+        " garlic is downed " in normalized and "garlic is down" in triggers
+    )
+
+
+def response_card(settings):
+    return card(settings["title"], settings["message"], color=int(settings["color"][1:], 16),
+                links=[Link(settings["button"], settings["url"], "⚡")])
+
+
+async def respond(message, text):
+    settings = load()
+    if not settings["enabled"] or not matches(text, settings["triggers"]):
+        return False
+    now = time.monotonic()
+    channel = message.channel.id
+    if now - _last.get(channel, float("-inf")) < settings["cooldown"]:
+        return True
+    _last[channel] = now
+    if len(_last) > 2048:
+        for key in list(_last):
+            if now - _last[key] > 3600:
+                del _last[key]
+    result = await fetch_status()
+    if result.ok and result.stats.get("free_queue_closed") is True:
+        await reply_card(message, response_card(settings))
+    else:
+        await reply_card(message, status_card(result))
+    return True
+
+
+def register(bot):
+    group = app_commands.Group(name="autoresponse", description="Manage automatic queue responses")
+
+    async def check(interaction):
+        if authorized(interaction):
+            return True
+        await interaction.response.send_message("Not authorized.", ephemeral=True)
+        return False
+
+    @group.command(name="edit", description="Change the automatic response settings")
+    async def edit(interaction: discord.Interaction, field: str, value: str):
+        if not await check(interaction):
+            return
+        settings = load()
+        value = value.strip()
+        try:
+            if field == "triggers":
+                phrases = list(dict.fromkeys(t.strip() for t in value.split(",") if t.strip()))
+                if not phrases or len(phrases) > 50 or any(len(t) > 120 or not normalize(t) for t in phrases):
+                    raise ValueError()
+                settings[field] = phrases
+            elif field == "color":
+                if not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+                    raise ValueError()
+                settings[field] = value
+            elif field == "cooldown":
+                seconds = int(value)
+                if not 0 <= seconds <= 3600:
+                    raise ValueError()
+                settings[field] = seconds
+            elif field == "enabled":
+                if value.lower() not in ("true", "false"):
+                    raise ValueError()
+                settings[field] = value.lower() == "true"
+            elif field in ("title", "message", "button", "url"):
+                limits = {"title": 200, "message": 3000, "button": 80, "url": 512}
+                if not 0 < len(value) <= limits[field]:
+                    raise ValueError()
+                if field == "url" and not re.fullmatch(r"https://[^\s]+", value):
+                    raise ValueError()
+                settings[field] = value
+            else:
+                raise ValueError()
+            save(settings)
+        except (OSError, ValueError):
+            await interaction.response.send_message("Invalid setting or unable to save.", ephemeral=True)
+            return
+        config.log.info("autoresponse setting %s edited by %s", field, interaction.user.id)
+        await interaction.response.send_message("Saved.", ephemeral=True)
+
+    @group.command(name="preview", description="Preview the saved automatic response")
+    async def preview(interaction: discord.Interaction):
+        if await check(interaction):
+            await interaction.response.send_message(view=response_card(load()), ephemeral=True,
+                                                    allowed_mentions=discord.AllowedMentions.none())
+
+    @group.command(name="test", description="Test a trigger without sending a public reply")
+    async def test(interaction: discord.Interaction, message: str):
+        if await check(interaction):
+            settings = load()
+            result = settings["enabled"] and matches(message, settings["triggers"])
+            await interaction.response.send_message("Trigger matched." if result else "No active match.",
+                                                    ephemeral=True)
+
+    @group.command(name="list", description="Show current automatic response settings")
+    async def show(interaction: discord.Interaction):
+        if await check(interaction):
+            data = load()
+            summary = f"Enabled: {data['enabled']}\nColor: {data['color']}\nCooldown: {data['cooldown']}s\nTriggers: "
+            summary += ", ".join(data["triggers"])
+            await interaction.response.send_message(summary[:1900], ephemeral=True,
+                                                    allowed_mentions=discord.AllowedMentions.none())
+
+    bot.tree.add_command(group)
