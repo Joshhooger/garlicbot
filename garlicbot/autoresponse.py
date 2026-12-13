@@ -95,6 +95,17 @@ def normalize(text):
 def match_key(text, triggers, context_matching=True):
     normalized = " " + normalize(text) + " "
     if context_matching:
+        operations = re.search(
+            r"\b(?:resign(?:e|ing|ed)?|re sign|encrypt(?:ion|ing|ed)?|decrypt(?:ion|ing|ed)?|"
+            r"save processing|save garage|adding saves?|uploading saves?|signing saves?)\b", normalized)
+        unavailable = re.search(
+            r"\b(?:down|downed|offline|unavailable|not working|isn't working|doesn't work|"
+            r"not available|disabled|back up|working again)\b", normalized)
+        if operations and unavailable:
+            return "service"
+        if re.search(r"\b(?:without priority|without paying|no priority|non priority)\b", normalized) and (
+                operations or re.search(r"\b(?:saves?|process|processing|work|working)\b", normalized)):
+            return "free"
         if re.search(r"\b(?:garlic|garlicsaves|garlic saves)\b", normalized) and re.search(
                 r"\b(?:down|downed|offline|not working|isn't working|back up|unavailable)\b", normalized):
             return "service"
