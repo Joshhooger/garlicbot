@@ -9,9 +9,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import aiohttp
+import discord
 
 from . import config
-from .ui import SEP, Colors, Link, card, escape, fields
+from .ui import Colors, Link, card, escape, fields
 
 FETCH_TIMEOUT = 15
 
@@ -123,29 +124,35 @@ def status_card(result: StatusResult, ppr_delay: bool = False):
     rates = stats.get("stats") if isinstance(stats.get("stats"), dict) else {}
     free_queue = _count(stats.get("free_queued", stats.get("queued", 0)))
     workers = _count(stats.get("workers_online"))
-    busy = stats.get("free_queue_closed") is True or free_queue >= 100 or workers == 0
-    free_label = f"{free_queue}/{config.FREE_QUEUE_LIMIT}"
-    if stats.get("free_queue_closed") is True:
-        free_label += " (closed)"
+    closed = stats.get("free_queue_closed") is True
+    busy = free_queue >= 100 or workers == 0 or ppr_delay
+    free_color = Colors.ERROR if closed else Colors.WARN if busy else Colors.OK
+    free_state = "closed" if closed else "high demand" if busy else "open"
+    free_label = f"{free_queue}/{config.FREE_QUEUE_LIMIT} ({free_state})"
 
-    return card(
-        "GarlicSaves is online",
-        fields([
-            ("Free queue", free_label),
-            ("Priority queue", _count(stats.get("priority_queued"))),
-        ], per_line=2),
-        fields([
-            ("Workers online", workers),
-            ("Users online", _count(stats.get("online_now"))),
-        ], per_line=2),
-        fields([
-            ("Saves/min", rates.get("save_submissions_per_min", 0)),
-            ("PPR/min", rates.get("ppr_submissions_per_min", 0)),
-            ("Completed/min", rates.get("spm", 0)),
-        ], per_line=3),
-        SEP,
-        assessment(stats, ppr_delay),
-        color=Colors.WARN if (busy or ppr_delay) else Colors.OK,
-        footer=f"Stats answered HTTP 200 in {result.elapsed:.2f}s",
-        links=links,
-    )
+    # Keep the three rate metrics on the same line when space allows.
+    summary = fields([
+        ("Workers online", workers),
+        ("Users online", _count(stats.get("online_now"))),
+    ], per_line=2) + "\n" + fields([
+        ("Saves/min", rates.get("save_submissions_per_min", 0)),
+        ("PPR/min", rates.get("ppr_submissions_per_min", 0)),
+        ("Completed/min", rates.get("spm", 0)),
+    ], per_line=3)
+
+    view = discord.ui.LayoutView(timeout=None)
+    view.add_item(discord.ui.TextDisplay("### GarlicSaves is online"))
+    view.add_item(discord.ui.Container(
+        discord.ui.TextDisplay(f"**Free queue:** {free_label}\n{assessment(stats, ppr_delay)}"),
+        accent_colour=free_color,
+    ))
+    view.add_item(discord.ui.Container(
+        discord.ui.TextDisplay(f"**Priority queue:** {_count(stats.get('priority_queued'))}"),
+        accent_colour=0xD4AF37,
+    ))
+    view.add_item(discord.ui.TextDisplay(summary))
+    view.add_item(discord.ui.ActionRow(*[
+        discord.ui.Button(label=link.label, url=link.url, emoji=link.emoji)
+        for link in links
+    ]))
+    return view
