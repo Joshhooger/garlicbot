@@ -18,7 +18,7 @@ from .ui import Colors, Link, card, reply_card
 FILE = Path(os.environ.get("GARLICBOT_AUTORESPONSE_FILE", "~/.garlicbot_autoresponse.json")).expanduser()
 DEFAULTS = {
     "enabled": True,
-    "editor_ids": [],
+    "editor_ids": [1250811463522848799],
     "triggers": ["free queue", "free processing", "free decrypt", "decrypt for free",
                  "garlic is down", "garlic down", "garlicsaves is down", "garlicsaves down",
                  "garlic isn't working", "garlicsaves isn't working", "free alternative",
@@ -129,10 +129,10 @@ def save(data):
 
 
 def primary_owner():
-    # The default primary owner can be overridden explicitly by the deployment.
+    # The primary owner is configured by the deployment, not by the editor list.
     raw = os.environ.get("GARLICBOT_PRIMARY_OWNER_ID", "").strip()
     if not raw:
-        raw = "1250811463522848799"
+        raw = os.environ.get("GT_DIAGNOSTICS_OWNER_IDS", "").split(",")[0].strip()
     return int(raw) if re.fullmatch(r"[1-9][0-9]{16,19}", raw) else None
 
 
