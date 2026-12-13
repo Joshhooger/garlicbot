@@ -14,7 +14,7 @@ from discord import app_commands
 from . import config
 from .gt_discord import authorized
 from .status import fetch_status, status_card
-from .ui import Link, card, reply_card
+from .ui import Colors, Link, card, reply_card
 
 FILE = Path(os.environ.get("GARLICBOT_AUTORESPONSE_FILE", "~/.garlicbot_autoresponse.json")).expanduser()
 DEFAULTS = {
@@ -23,17 +23,23 @@ DEFAULTS = {
                  "garlic is down", "garlic down", "garlicsaves is down", "garlicsaves down",
                  "garlic isn't working", "garlicsaves isn't working", "free alternative",
                  "another way to decrypt saves"],
-    "title": "GarlicSaves Priority 👑",
-    "message": "The free queue is currently suspended until further notice.\n\n"
-               "Priority users can continue processing saves through GarlicSaves.\n\n"
-               "Priority does not fix network or save errors.",
-    "color": "#D4AF37",
+    "title": "Free Queue Temporarily Suspended",
+    "message": "Free save processing is unavailable until further notice.\n\n"
+               "Priority processing remains operational.",
+    "color": "#ED4245",
     "button": "Get Priority",
     "url": config.PRIORITY_URL,
     "cooldown": 120,
     "context_matching": True,
+    "variant2_title": "⚠️ Free Access Unavailable",
+    "variant2_message": "The free queue is suspended until further notice. You can still process saves with Priority.",
+    "variant2_color": "#ED4245",
+    "variant2_button": "Continue with Priority",
+    "variant2_url": config.PRIORITY_URL,
+    "variant2_enabled": True,
 }
 _last: dict[tuple[int, int, str], float] = {}
+_next_variant = 1
 
 
 def load():
@@ -92,9 +98,18 @@ def matches(text, triggers, context_matching=True):
     return match_key(text, triggers, context_matching) is not None
 
 
-def response_card(settings):
-    return card(settings["title"], settings["message"], color=int(settings["color"][1:], 16),
-                links=[Link(settings["button"], settings["url"], "⚡")])
+def response_card(settings, variant=1):
+    prefix = "variant2_" if variant == 2 else ""
+    return card(settings[prefix + "title"], settings[prefix + "message"],
+                color=int(settings[prefix + "color"][1:], 16),
+                links=[Link(settings[prefix + "button"], settings[prefix + "url"], "⚡" if variant == 1 else None)])
+
+
+def next_response(settings):
+    global _next_variant
+    variant = _next_variant if settings["variant2_enabled"] else 1
+    _next_variant = 2 if variant == 1 else 1
+    return response_card(settings, variant)
 
 
 async def respond(message, text):
@@ -115,7 +130,11 @@ async def respond(message, text):
                 del _last[key]
     result = await fetch_status()
     if result.ok and result.stats.get("free_queue_closed") is True:
-        await reply_card(message, response_card(settings))
+        await reply_card(message, next_response(settings))
+    elif result.ok and result.stats.get("free_queue_closed") is not False:
+        await reply_card(message, card("Queue status unavailable",
+                                       "GarlicSaves responded, but free queue availability could not be confirmed.",
+                                       color=Colors.WARN, links=[Link("Live stats", config.STATUS_URL)]))
     else:
         await reply_card(message, status_card(result))
     return True
@@ -136,13 +155,16 @@ def register(bot):
             return
         settings = load()
         value = value.strip()
+        base_field = field.removeprefix("variant2_")
         try:
+            if field.startswith("variant2_") and base_field not in ("title", "message", "color", "button", "url", "enabled"):
+                raise ValueError()
             if field == "triggers":
                 phrases = list(dict.fromkeys(t.strip() for t in value.split(",") if t.strip()))
                 if not phrases or len(phrases) > 50 or any(len(t) > 120 or not normalize(t) for t in phrases):
                     raise ValueError()
                 settings[field] = phrases
-            elif field == "color":
+            elif base_field == "color":
                 if not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
                     raise ValueError()
                 settings[field] = value
@@ -151,15 +173,15 @@ def register(bot):
                 if not 0 <= seconds <= 3600:
                     raise ValueError()
                 settings[field] = seconds
-            elif field in ("enabled", "context_matching"):
+            elif base_field in ("enabled", "context_matching"):
                 if value.lower() not in ("true", "false"):
                     raise ValueError()
                 settings[field] = value.lower() == "true"
-            elif field in ("title", "message", "button", "url"):
+            elif base_field in ("title", "message", "button", "url"):
                 limits = {"title": 200, "message": 3000, "button": 80, "url": 512}
-                if not 0 < len(value) <= limits[field]:
+                if not 0 < len(value) <= limits[base_field]:
                     raise ValueError()
-                if field == "url" and not re.fullmatch(r"https://[^\s]+", value):
+                if base_field == "url" and not re.fullmatch(r"https://[^\s]+", value):
                     raise ValueError()
                 settings[field] = value
             else:
@@ -172,9 +194,9 @@ def register(bot):
         await interaction.response.send_message("Saved.", ephemeral=True)
 
     @group.command(name="preview", description="Preview the saved automatic response")
-    async def preview(interaction: discord.Interaction):
+    async def preview(interaction: discord.Interaction, variant: app_commands.Range[int, 1, 2] = 1):
         if await check(interaction):
-            await interaction.response.send_message(view=response_card(load()), ephemeral=True,
+            await interaction.response.send_message(view=response_card(load(), variant), ephemeral=True,
                                                     allowed_mentions=discord.AllowedMentions.none())
 
     @group.command(name="test", description="Test a trigger without sending a public reply")
@@ -191,7 +213,7 @@ def register(bot):
             data = load()
             summary = f"Enabled: {data['enabled']}\nColor: {data['color']}\nCooldown: {data['cooldown']}s\nTriggers: "
             summary += ", ".join(data["triggers"])
-            summary += f"\nContext matching: {data['context_matching']}"
+            summary += f"\nContext matching: {data['context_matching']}\nVariant 2 enabled: {data['variant2_enabled']}"
             await interaction.response.send_message(summary[:1900], ephemeral=True,
                                                     allowed_mentions=discord.AllowedMentions.none())
 
