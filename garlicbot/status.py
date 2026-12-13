@@ -106,14 +106,14 @@ def status_card(result: StatusResult, ppr_delay: bool = False):
     links = [Link("Live stats", config.STATUS_URL, "📊"), Link("Get Priority", config.PRIORITY_URL, "⚡")]
     if not result.ok and result.http_status is None:
         return card(
-            "GarlicSaves is unreachable",
+            f"[GarlicSaves]({config.SITE_URL}) is unreachable",
             f"I couldn't reach the GarlicSaves stats in **{result.elapsed:.2f}s**. The site may be down or unreachable.",
             color=Colors.ERROR,
             links=links[:1],
         )
     if not result.ok:
         return card(
-            "GarlicSaves may be having issues",
+            f"[GarlicSaves]({config.SITE_URL}) may be having issues",
             f"The stats returned **HTTP {result.http_status}** in **{result.elapsed:.2f}s**.",
             color=Colors.WARN,
             links=links[:1],
@@ -140,7 +140,7 @@ def status_card(result: StatusResult, ppr_delay: bool = False):
     ], per_line=3)
 
     return card(
-        "GarlicSaves is online",
+        f"[GarlicSaves]({config.SITE_URL}) is online",
         f"{free_indicator} **Free queue:** {free_label} · ⭐ **Priority queue:** {_count(stats.get('priority_queued'))}\n"
         + summary,
         assessment(stats, ppr_delay),
