@@ -36,3 +36,12 @@ class AutoResponseTests(unittest.TestCase):
                      "my internet is down", "priority mail without paying"):
             with self.subTest(text=text):
                 self.assertFalse(autoresponse.matches(text, []))
+
+    def test_short_free_questions(self):
+        for text in ("free", "FREE?", "free ?"):
+            self.assertEqual(autoresponse.match_key(text, []), "free")
+        for text in ("eta for free ?", "any ETA for free", "free eta", "eta on the free queue"):
+            self.assertEqual(autoresponse.match_key(text, []), "reopening")
+        self.assertIsNone(autoresponse.match_key("free shipping", []))
+        self.assertIsNone(autoresponse.match_key("eta for free games", []))
+        self.assertIsNone(autoresponse.match_key("free", [], False))
