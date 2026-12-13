@@ -199,6 +199,8 @@ async def _enforce_outfit_screenshot(message: discord.Message) -> bool:
 
 
 async def _canned_answer(message: discord.Message, text: str) -> bool:
+    # A mention in front ("@garlicbot how do i get priority") must not hide the question.
+    text = support.without_mentions(text) or text
     if await autoresponse.respond(message, text):
         return True
     if support.PPR_DELAY_RE.search(text):
@@ -273,6 +275,9 @@ async def _answer_mention(message: discord.Message, text: str) -> bool:
         _mention_cooldowns[message.author.id] = now
     if support.latest_release_requested(clean):
         await reply_card(message, support.latest_release_card())
+        return True
+    if support.priority_question(clean):
+        await reply_card(message, support.priority_card())
         return True
     code = await _find_error_code(message, clean)
     if code:
