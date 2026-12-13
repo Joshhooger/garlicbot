@@ -24,12 +24,11 @@ DEFAULTS = {
                  "garlic isn't working", "garlicsaves isn't working", "free alternative",
                  "another way to decrypt saves"],
     "title": "Free Queue Temporarily Suspended",
-    "message": "Free save processing is unavailable until further notice.\n\n"
-               "Priority processing remains operational.",
+    "message": "Free processing is unavailable until further notice.",
     "color": "#ED4245",
     "button": "Get Priority",
     "url": config.PRIORITY_URL,
-    "cooldown": 120,
+    "cooldown": 30,
     "context_matching": True,
     "variant2_title": "⚠️ Free Access Unavailable",
     "variant2_message": "The free queue is suspended until further notice. You can still process saves with Priority.",
@@ -80,7 +79,7 @@ def match_key(text, triggers, context_matching=True):
             return "service"
         if re.search(r"\bfree\b", normalized) and re.search(
                 r"\b(?:queue|processing|decrypt|decrypting|back up|back|available|working again|"
-                r"open again|reopen|closed|suspended|alternative)\b", normalized):
+                r"open again|reopen|closed|suspended|alternative|up)\b", normalized):
             # Avoid unrelated free products, giveaways and other casual conversation.
             if not re.search(r"\b(?:free games?|free nitro|free giveaway|free shipping)\b", normalized):
                 return "free"
@@ -98,18 +97,23 @@ def matches(text, triggers, context_matching=True):
     return match_key(text, triggers, context_matching) is not None
 
 
-def response_card(settings, variant=1):
+def response_card(settings, variant=1, stats=None):
     prefix = "variant2_" if variant == 2 else ""
-    return card(settings[prefix + "title"], settings[prefix + "message"],
+    stats = stats or {}
+    count = stats.get("priority_queued")
+    priority = str(count) if type(count) is int and count >= 0 else "Unknown"
+    queue = f"🔴 **Free:** Suspended · ⭐ **Priority:** {priority}"
+    message = settings[prefix + "message"].replace("\n\n", "\n")
+    return card(settings[prefix + "title"], queue + "\n" + message,
                 color=int(settings[prefix + "color"][1:], 16),
                 links=[Link(settings[prefix + "button"], settings[prefix + "url"], "⚡" if variant == 1 else None)])
 
 
-def next_response(settings):
+def next_response(settings, stats):
     global _next_variant
     variant = _next_variant if settings["variant2_enabled"] else 1
     _next_variant = 2 if variant == 1 else 1
-    return response_card(settings, variant)
+    return response_card(settings, variant, stats)
 
 
 async def respond(message, text):
@@ -130,7 +134,7 @@ async def respond(message, text):
                 del _last[key]
     result = await fetch_status()
     if result.ok and result.stats.get("free_queue_closed") is True:
-        await reply_card(message, next_response(settings))
+        await reply_card(message, next_response(settings, result.stats))
     elif result.ok and result.stats.get("free_queue_closed") is not False:
         await reply_card(message, card("Queue status unavailable",
                                        "GarlicSaves responded, but free queue availability could not be confirmed.",
