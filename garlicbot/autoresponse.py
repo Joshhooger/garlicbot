@@ -36,6 +36,12 @@ DEFAULTS = {
     "variant2_button": "Get Priority",
     "variant2_url": config.PRIORITY_URL,
     "variant2_enabled": False,
+    "reopening_title": "Free Queue - Reopening",
+    "reopening_message": "There is currently no confirmed date for the free queue to return.\nPriority remains available in the meantime.",
+    "reopening_color": "#5865F2",
+    "reopening_button": "Get Priority",
+    "reopening_url": config.PRIORITY_URL,
+    "reopening_triggers": ["when is free going to be back", "when will free reopen", "any eta for the free queue"],
 }
 _last: dict[tuple[int, int, str], float] = {}
 _next_variant = 1
@@ -92,9 +98,18 @@ def normalize(text):
     return " ".join(re.findall(r"[\w']+", text.casefold().replace("’", "'")))
 
 
-def match_key(text, triggers, context_matching=True):
+def match_key(text, triggers, context_matching=True, reopening_triggers=None):
     normalized = " " + normalize(text) + " "
+    if reopening_triggers is None:
+        reopening_triggers = DEFAULTS["reopening_triggers"] if context_matching else []
+    if any(normalize(t) and (" " + normalize(t) + " ") in normalized for t in reopening_triggers):
+        return "reopening"
     if context_matching:
+        if (re.search(r"\bfree\b", normalized)
+                and re.search(r"\b(?:when|eta|how long|what date|what time|any update)\b", normalized)
+                and re.search(r"\b(?:back|return|reopen|open|available|up|queue|resume|working)\b", normalized)
+                and not re.search(r"\b(?:free games?|free nitro|free giveaway|free shipping)\b", normalized)):
+            return "reopening"
         operations = re.search(
             r"\b(?:resign(?:e|ing|ed)?|re sign|encrypt(?:ion|ing|ed)?|decrypt(?:ion|ing|ed)?|"
             r"save processing|save garage|adding saves?|uploading saves?|signing saves?)\b", normalized)
@@ -142,6 +157,12 @@ def response_card(settings, variant=1, stats=None):
                 links=[Link(settings[prefix + "button"], settings[prefix + "url"], "⚡")])
 
 
+def reopening_card(settings):
+    return card(settings["reopening_title"], settings["reopening_message"],
+                color=int(settings["reopening_color"][1:], 16),
+                links=[Link(settings["reopening_button"], settings["reopening_url"], "⚡")])
+
+
 def next_response(settings, stats):
     global _next_variant
     variant = _next_variant if settings["variant2_enabled"] else 1
@@ -153,7 +174,7 @@ async def respond(message, text):
     settings = load()
     if not settings["enabled"]:
         return False
-    intent = match_key(text, settings["triggers"], settings["context_matching"])
+    intent = match_key(text, settings["triggers"], settings["context_matching"], settings["reopening_triggers"])
     if intent is None:
         return False
     now = time.monotonic()
@@ -167,7 +188,8 @@ async def respond(message, text):
                 del _last[key]
     result = await fetch_status()
     if result.ok and result.stats.get("free_queue_closed") is True:
-        await reply_card(message, next_response(settings, result.stats))
+        await reply_card(message, reopening_card(settings) if intent == "reopening"
+                         else next_response(settings, result.stats))
     elif result.ok and result.stats.get("free_queue_closed") is not False:
         await reply_card(message, card("Queue status unavailable",
                                        "GarlicSaves responded, but free queue availability could not be confirmed.",
@@ -192,11 +214,13 @@ def register(bot):
             return
         settings = load()
         value = value.strip()
-        base_field = field.removeprefix("variant2_")
+        base_field = field.removeprefix("variant2_").removeprefix("reopening_")
         try:
             if field.startswith("variant2_") and base_field not in ("title", "message", "color", "button", "url", "enabled"):
                 raise ValueError()
-            if field == "triggers":
+            if field.startswith("reopening_") and base_field not in ("title", "message", "color", "button", "url", "triggers"):
+                raise ValueError()
+            if field in ("triggers", "reopening_triggers"):
                 phrases = list(dict.fromkeys(t.strip() for t in value.split(",") if t.strip()))
                 if not phrases or len(phrases) > 50 or any(len(t) > 120 or not normalize(t) for t in phrases):
                     raise ValueError()
@@ -231,17 +255,18 @@ def register(bot):
         await interaction.response.send_message("Saved.", ephemeral=True)
 
     @group.command(name="preview", description="Preview the saved automatic response")
-    async def preview(interaction: discord.Interaction, variant: app_commands.Range[int, 1, 2] = 1):
+    async def preview(interaction: discord.Interaction, variant: app_commands.Range[int, 1, 3] = 1):
         if await check(interaction):
-            await interaction.response.send_message(view=response_card(load(), variant), ephemeral=True,
+            await interaction.response.send_message(view=reopening_card(load()) if variant == 3 else response_card(load(), variant), ephemeral=True,
                                                     allowed_mentions=discord.AllowedMentions.none())
 
     @group.command(name="test", description="Test a trigger without sending a public reply")
     async def test(interaction: discord.Interaction, message: str):
         if await check(interaction):
             settings = load()
-            result = settings["enabled"] and matches(message, settings["triggers"], settings["context_matching"])
-            await interaction.response.send_message("Trigger matched." if result else "No active match.",
+            intent = match_key(message, settings["triggers"], settings["context_matching"], settings["reopening_triggers"])
+            result = f"Trigger matched: {intent}" if settings["enabled"] and intent else "No active match."
+            await interaction.response.send_message(result,
                                                     ephemeral=True)
 
     @group.command(name="list", description="Show current automatic response settings")
@@ -250,6 +275,7 @@ def register(bot):
             data = load()
             summary = f"Enabled: {data['enabled']}\nColor: {data['color']}\nCooldown: {data['cooldown']}s\nTriggers: "
             summary += ", ".join(data["triggers"])
+            summary += "\nReopening triggers: " + ", ".join(data["reopening_triggers"])
             summary += f"\nContext matching: {data['context_matching']}\nVariant 2 enabled: {data['variant2_enabled']}"
             await interaction.response.send_message(summary[:1900], ephemeral=True,
                                                     allowed_mentions=discord.AllowedMentions.none())
