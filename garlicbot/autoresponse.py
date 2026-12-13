@@ -36,8 +36,8 @@ DEFAULTS = {
     "variant2_button": "Get Priority",
     "variant2_url": config.PRIORITY_URL,
     "variant2_enabled": False,
-    "reopening_title": "Free Queue - Reopening",
-    "reopening_message": "There is currently no confirmed date for the free queue to return.\nPriority remains available in the meantime.",
+    "reopening_title": "GarlicSaves - Free Queue",
+    "reopening_message": "No ETA yet for the free queue. You can still process your saves with Priority in the meantime.",
     "reopening_color": "#5865F2",
     "reopening_button": "Get Priority",
     "reopening_url": config.PRIORITY_URL,
@@ -72,6 +72,11 @@ def load():
                     if data.get(key) in old_values:
                         data[key] = DEFAULTS[key]
                 data["layout_version"] = 2
+            if data.get("reopening_title") == "Free Queue - Reopening":
+                data["reopening_title"] = DEFAULTS["reopening_title"]
+            if data.get("reopening_message") == ("There is currently no confirmed date for the free queue to return.\n"
+                                                  "Priority remains available in the meantime."):
+                data["reopening_message"] = DEFAULTS["reopening_message"]
             return {**DEFAULTS, **data}
     except (OSError, ValueError):
         pass
@@ -144,6 +149,10 @@ def matches(text, triggers, context_matching=True):
     return match_key(text, triggers, context_matching) is not None
 
 
+def linked_title(title, url):
+    return title.replace("GarlicSaves", f"[GarlicSaves]({url})", 1) if "GarlicSaves" in title else title
+
+
 def response_card(settings, variant=1, stats=None):
     prefix = "variant2_" if variant == 2 else ""
     stats = stats or {}
@@ -152,13 +161,13 @@ def response_card(settings, variant=1, stats=None):
     message = settings[prefix + "message"].replace("\n\n", "\n")
     waiting = f"{priority} waiting" if priority != "Unknown" else "count unavailable"
     queue = f"🔴 **Free:** {message}\n⭐ **Priority:** Available · {waiting}"
-    return card(settings[prefix + "title"], queue,
+    return card(linked_title(settings[prefix + "title"], settings[prefix + "url"]), queue,
                 color=int(settings[prefix + "color"][1:], 16),
                 links=[Link(settings[prefix + "button"], settings[prefix + "url"], "⚡")])
 
 
 def reopening_card(settings):
-    return card(settings["reopening_title"], settings["reopening_message"],
+    return card(linked_title(settings["reopening_title"], settings["reopening_url"]), settings["reopening_message"],
                 color=int(settings["reopening_color"][1:], 16),
                 links=[Link(settings["reopening_button"], settings["reopening_url"], "⚡")])
 
